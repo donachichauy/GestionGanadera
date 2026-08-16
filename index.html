@@ -5735,7 +5735,7 @@ function showImportManejoModal(){
   _impMan=[];
   openModal('<div class="modal-hdr"><h3>Importar manejo desde Excel</h3><button class="close-x" onclick="closeModal()">&#215;</button></div>'
     +'<div class="modal-body">'
-    +'<div class="alert alert-info">Columnas: <b>Caravana, Campo Destino</b>. El campo destino debe coincidir exactamente con un campo registrado.</div>'
+    +'<div class="alert alert-info">Columnas: <b>Caravana, Campo Destino</b>. Usá la <b>sigla</b> del campo (3 letras), no el nombre completo — la plantilla descargable incluye una hoja con el listado de siglas de todos tus campos, para evitar errores de tipeo.</div>'
     +'<div style="margin-bottom:12px"><a href="#" onclick="descargarPlantillaManejo();return false" class="btn btn-xls btn-sm">&#8681; Descargar plantilla</a></div>'
     +'<div class="drop-zone" id="dz-man" onclick="document.getElementById(\'fi-man\').click()" ondragover="event.preventDefault();this.classList.add(\'drag\')" ondragleave="this.classList.remove(\'drag\')" ondrop="handleDropMan(event)">'
     +'<div class="ico">&#128196;</div><h4>Clic o arrastre el archivo Excel</h4><p>.xlsx · .xls · .csv</p>'
@@ -5752,10 +5752,20 @@ function descargarPlantillaManejo(){
   var ejemploSigla=ejemploCampo?(ejemploCampo.sigla||generarSiglaCampo(ejemploCampo.nombre)):'IND';
   var ws=XLSX.utils.aoa_to_sheet([
     ['Caravana','Campo Destino (sigla)'],
-    ['UY00000 0000',ejemploSigla]
+    ['UY00000 0000',ejemploSigla],
   ]);
   ws['!cols']=[{wch:18},{wch:20}];
   XLSX.utils.book_append_sheet(wb,ws,'Manejo');
+  // Segunda hoja con el listado real de siglas — sin depender de ninguna
+  // validación de datos de Excel (la librería instalada no la soporta de
+  // forma confiable al escribir), el usuario consulta la sigla correcta
+  // directamente acá, sin volver a la app.
+  var siglasData=[['Campo','Sigla a usar']].concat(
+    state.campos.map(function(c){return [c.nombre, c.sigla||generarSiglaCampo(c.nombre)];})
+  );
+  var wsSiglas=XLSX.utils.aoa_to_sheet(siglasData);
+  wsSiglas['!cols']=[{wch:24},{wch:14}];
+  XLSX.utils.book_append_sheet(wb,wsSiglas,'Siglas de campos');
   XLSX.writeFile(wb,'plantilla_manejo.xlsx');
 }
 function processManFile(file){
