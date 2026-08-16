@@ -2159,7 +2159,7 @@ function renderCampos(){
     var cards=state.campos.length?state.campos.map(function(c){
       var nAnimales=state.animales.filter(function(a){return a.campoId===c.id&&(a.estado||'activo')==='activo';}).length;
       return '<div class="card-row">'
-        +'<div class="cr-head"><span class="cr-mono">'+c.nombre+'</span><span class="badge bg">'+(c.region||'—')+'</span></div>'
+        +'<div class="cr-head"><span class="cr-mono">'+c.nombre+' <span class="badge bt" style="font-family:monospace">'+(c.sigla||'—')+'</span></span><span class="badge bg">'+(c.region||'—')+'</span></div>'
         +'<div class="cr-meta">'+parseFloat(c.area||0).toFixed(1)+' ha · '+nAnimales+' animal(es)'+(c.dicosse?' · DICOSE: '+c.dicosse:'')+(c.desc?' · '+c.desc:'')+'</div>'
         +'<div class="cr-btns">'
         +'<button class="btn btn-s" onclick="editCampo(\''+c.id+'\')">Editar</button>'
@@ -2173,16 +2173,16 @@ function renderCampos(){
   var rows=state.campos.length
     ?state.campos.map(function(c){
       var nAnimales=state.animales.filter(function(a){return a.campoId===c.id&&(a.estado||'activo')==='activo';}).length;
-      return'<tr><td style="font-weight:700">'+c.nombre+'</td><td>'+parseFloat(c.area||0).toFixed(1)+'</td>'
+      return'<tr><td style="font-weight:700">'+c.nombre+'</td><td style="font-family:monospace;font-weight:700;color:var(--g700)">'+(c.sigla||'—')+'</td><td>'+parseFloat(c.area||0).toFixed(1)+'</td>'
       +'<td>'+nAnimales+'</td>'
       +'<td style="font-family:monospace;font-size:12px">'+(c.dicosse||'—')+'</td>'
       +'<td><span class="badge bg">'+(c.region||'—')+'</span></td>'
       +'<td style="color:var(--txt3)">'+(c.desc||'—')+'</td>'
       +'<td><div class="btns"><button class="btn btn-s btn-sm" onclick="editCampo(\''+c.id+'\')">Editar</button><button class="btn btn-s btn-sm" onclick="renderPotreros(\''+c.id+'\')">Potreros</button><button class="btn btn-d btn-sm" onclick="delCampo(\''+c.id+'\')">Eliminar</button></div></td></tr>';
     }).join('')
-    :'<tr class="no-data"><td colspan="7">'+empty('▦','Sin campos','Agregue las áreas de manejo.')+'</td></tr>';
+    :'<tr class="no-data"><td colspan="8">'+empty('▦','Sin campos','Agregue las áreas de manejo.')+'</td></tr>';
   document.getElementById('content').innerHTML='<div class="panel">'+hdr
-    +'<div class="tbl-wrap"><table><thead><tr><th>Nombre</th><th>Área (ha)</th><th>Animales</th><th>DICOSE</th><th>Región</th><th>Descripción</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+    +'<div class="tbl-wrap"><table><thead><tr><th>Nombre</th><th>Sigla</th><th>Área (ha)</th><th>Animales</th><th>DICOSE</th><th>Región</th><th>Descripción</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
 }
 function campoModal(c){c=c||{};
   return'<div class="modal-hdr"><h3>'+(c.id?'Editar':'Nuevo')+' campo</h3><button class="close-x" onclick="closeModal()">&#215;</button></div>'
@@ -2511,19 +2511,25 @@ function verAnimal(id){
     return (v.animalesIds||[]).indexOf(id) > -1;
   }).sort(function(a,b){return (b.fecha||'').localeCompare(a.fecha||'');});
   var vacHtml = vacHist.length
-    ? '<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr>'
-      +'<th style="text-align:left;padding:4px 8px;background:var(--g50);color:var(--gd);font-size:11px">Fecha</th>'
-      +'<th style="text-align:left;padding:4px 8px;background:var(--g50);color:var(--gd);font-size:11px">Vacuna</th>'
-      +'<th style="text-align:left;padding:4px 8px;background:var(--g50);color:var(--gd);font-size:11px">Producto</th>'
-      +'<th style="text-align:left;padding:4px 8px;background:var(--g50);color:var(--gd);font-size:11px">Lab.</th>'
-      +'</tr></thead><tbody>'
-      +vacHist.map(function(v,i){
-        return'<tr style="background:'+(i%2===0?'var(--g50)':'#fff')+'">'
-          +'<td style="padding:4px 8px" class="mono">'+(v.fecha||'—')+'</td>'
-          +'<td style="padding:4px 8px"><span class="badge bg">'+(v.vacuna||'—')+'</span></td>'
-          +'<td style="padding:4px 8px;color:var(--txt3)">'+(v.nombre||'—')+'</td>'
-          +'<td style="padding:4px 8px;color:var(--txt3)">'+(v.lab||'—')+'</td></tr>';
-      }).join('')+'</tbody></table>'
+    ? (isMobile()
+      ? vacHist.map(function(v){
+          return'<div class="hist-item"><div class="hist-dot" style="background:var(--g400)"></div>'
+            +'<div class="hist-content"><b><span class="badge bg">'+(v.vacuna||'—')+'</span></b>'
+            +'<div class="hist-date">'+(v.fecha||'—')+(v.nombre?' · '+v.nombre:'')+(v.lab?' · '+v.lab:'')+'</div></div></div>';
+        }).join('')
+      : '<table style="width:100%;font-size:12px;border-collapse:collapse"><thead><tr>'
+        +'<th style="text-align:left;padding:4px 8px;background:var(--g50);color:var(--gd);font-size:11px">Fecha</th>'
+        +'<th style="text-align:left;padding:4px 8px;background:var(--g50);color:var(--gd);font-size:11px">Vacuna</th>'
+        +'<th style="text-align:left;padding:4px 8px;background:var(--g50);color:var(--gd);font-size:11px">Producto</th>'
+        +'<th style="text-align:left;padding:4px 8px;background:var(--g50);color:var(--gd);font-size:11px">Lab.</th>'
+        +'</tr></thead><tbody>'
+        +vacHist.map(function(v,i){
+          return'<tr style="background:'+(i%2===0?'var(--g50)':'#fff')+'">'
+            +'<td style="padding:4px 8px" class="mono">'+(v.fecha||'—')+'</td>'
+            +'<td style="padding:4px 8px"><span class="badge bg">'+(v.vacuna||'—')+'</span></td>'
+            +'<td style="padding:4px 8px;color:var(--txt3)">'+(v.nombre||'—')+'</td>'
+            +'<td style="padding:4px 8px;color:var(--txt3)">'+(v.lab||'—')+'</td></tr>';
+        }).join('')+'</tbody></table>')
     : '<p style="color:var(--txt3);font-size:12px">Sin registros de vacunación.</p>';
 
   // ── Mejoras — el animal está en un área de mejora si el sistema viejo
@@ -4565,6 +4571,24 @@ function renderMuertes(){
     if(!_mtSearch) return true;
     return (m.caravana||'').toLowerCase().indexOf(_mtSearch.toLowerCase())>-1;
   });
+  var hdr='<div class="panel-hdr"><h3>Mortandad</h3><button class="btn btn-p btn-sm" onclick="newMuerte()">+ Registrar muerte</button></div>'
+    +'<div class="panel-body" style="padding-bottom:4px"><div class="filters">'
+    +'<div class="field"><label>Buscar</label><input id="mt-search" value="'+_mtSearch+'" inputmode="numeric" oninput="_mtSearch=this.value;conFocoPreservado(renderMuertes)" placeholder="Caravana..."></div>'
+    +'</div></div>';
+  if(isMobile()){
+    var cards=lista.length?lista.map(function(m){
+      return '<div class="card-row">'
+        +'<div class="cr-head"><span class="cr-mono">'+(m.caravana?formatCaravana(m.caravana):'—')+'</span>'+catBadge(m.categoria||'—')+'</div>'
+        +'<div class="cr-meta">'+(m.fecha||'—')+' · '+(m.causa||'—')+'</div>'
+        +(m.obs?'<div class="cr-meta">'+m.obs+'</div>':'')
+        +'<div class="cr-btns">'
+        +(m.animalId?'<button class="btn btn-s" onclick="verAnimal(\''+m.animalId+'\')">Ver historial</button>':'')
+        +'<button class="btn btn-d" onclick="delMuerte(\''+m.id+'\')">✕</button>'
+        +'</div></div>';
+    }).join('') : empty('⊗',_mtSearch?'Sin resultados':'Sin registros de mortandad',_mtSearch?'Pruebe con otra caravana.':'Registre una muerte.');
+    document.getElementById('content').innerHTML='<div class="panel">'+hdr+'<div class="card-list">'+cards+'</div></div>';
+    return;
+  }
   var rows = lista.length
     ? lista.map(function(m){
         return '<tr>'
@@ -4580,13 +4604,7 @@ function renderMuertes(){
       }).join('')
     : '<tr class="no-data"><td colspan="6">'+empty('⊗',_mtSearch?'Sin resultados':'Sin registros de mortandad',_mtSearch?'Pruebe con otra caravana.':'Registre una muerte.')+'</td></tr>';
 
-  document.getElementById('content').innerHTML =
-    '<div class="panel"><div class="panel-hdr"><h3>Mortandad</h3>'
-    +'<button class="btn btn-p btn-sm" onclick="newMuerte()">+ Registrar muerte</button>'
-    +'</div>'
-    +'<div class="panel-body" style="padding-bottom:4px"><div class="filters">'
-    +'<div class="field"><label>Buscar</label><input id="mt-search" value="'+_mtSearch+'" inputmode="numeric" oninput="_mtSearch=this.value;conFocoPreservado(renderMuertes)" placeholder="Caravana..."></div>'
-    +'</div></div>'
+  document.getElementById('content').innerHTML = '<div class="panel">'+hdr
     +'<div class="tbl-wrap"><table><thead><tr>'
     +'<th>Fecha</th><th>Caravana</th><th>Categoría</th><th>Causa</th><th>Observaciones</th><th></th>'
     +'</tr></thead><tbody>'+rows+'</tbody></table></div></div>';
@@ -5730,7 +5748,12 @@ function showImportManejoModal(){
 function handleDropMan(ev){ev.preventDefault();document.getElementById('dz-man').classList.remove('drag');processManFile(ev.dataTransfer.files[0]);}
 function descargarPlantillaManejo(){
   var wb=XLSX.utils.book_new();
-  var ws=XLSX.utils.aoa_to_sheet([['Caravana','Campo Destino'],['UY00000 0000',(state.campos[0]?state.campos[0].nombre:'India Muerta')]]);
+  var ejemploCampo=state.campos[0];
+  var ejemploSigla=ejemploCampo?(ejemploCampo.sigla||generarSiglaCampo(ejemploCampo.nombre)):'IND';
+  var ws=XLSX.utils.aoa_to_sheet([
+    ['Caravana','Campo Destino (sigla)'],
+    ['UY00000 0000',ejemploSigla]
+  ]);
   ws['!cols']=[{wch:18},{wch:20}];
   XLSX.utils.book_append_sheet(wb,ws,'Manejo');
   XLSX.writeFile(wb,'plantilla_manejo.xlsx');
@@ -5753,15 +5776,24 @@ function processManFile(file){
       var animal=activos.find(function(a){return normalizeCaravana(a.caravana)===car;});
       if(!animal){notFound.push(car);return;}
       var campoNom=ci.campo>-1?String(row[ci.campo]||'').trim():'';
-      var campoObj=state.campos.find(function(c){return c.nombre.toLowerCase()===campoNom.toLowerCase();});
-      if(!campoObj){campoNotFound.push(car+' → '+campoNom);return;}
-      _impMan.push({animalId:animal.id,caravana:animal.caravana,campoOrigenNom:getCampo(animal.campoId).nombre||'—',campoId:campoObj.id,campoDestNom:campoObj.nombre});
+      // resolveCampoPorPrefijo prueba primero por sigla (3 letras fijas,
+      // sin ambigüedad de acentos/mayúsculas/espacios) y solo si no
+      // encuentra, cae al nombre completo exacto como antes — reduce el
+      // riesgo de que un espacio de más o una tilde distinta descarte la
+      // fila en silencio.
+      var campoRes=resolveCampoPorPrefijo(campoNom);
+      if(!campoRes.campoId){campoNotFound.push(car+' → "'+campoNom+'"');return;}
+      var potreroGeneralDestino=getPotreroGeneral(campoRes.campoId);
+      _impMan.push({animalId:animal.id,caravana:animal.caravana,campoOrigenNom:getCampo(animal.campoId).nombre||'—',
+        campoId:campoRes.campoId,campoDestNom:campoRes.campoNom,potreroDestId:potreroGeneralDestino});
     });
     renderManPreview(notFound,campoNotFound);
   });
 }
 function renderManPreview(notFound,campoNotFound){
   var el=document.getElementById('imp-man-result');
+  window._manNotFoundGlobal=notFound||[];
+  window._manCampoNotFoundGlobal=campoNotFound||[];
   var msg='';
   if(_impMan.length) msg+='<div class="alert alert-ok">'+_impMan.length+' movimientos listos para aplicar.</div>';
   if(notFound&&notFound.length) msg+='<div class="alert alert-warn">Animales no encontrados ('+notFound.length+'): '+notFound.slice(0,6).join(', ')+(notFound.length>6?'…':'')+'</div>';
@@ -5774,15 +5806,53 @@ function renderManPreview(notFound,campoNotFound){
   document.getElementById('btn-imp-man').style.display='inline-flex';
 }
 function doImportMan(){
-  var count=0;
+  var movidos=[];
   _impMan.forEach(function(r){
     var anim=state.animales.find(function(a){return a.id===r.animalId;});
     if(!anim)return;
     anim.campoId=r.campoId;
+    // Resetea al General del campo destino — el potrero anterior
+    // pertenecía a otro campo y ya no es válido para este animal (mismo
+    // criterio ya aplicado en confirmarAsignarCampo y confirmarManejo).
+    anim.potreroId=r.potreroDestId;
     saveItem('animales',anim);
-    count++;
+    movidos.push(r);
   });
-  closeModal();renderManejo();toast(count+' animales movidos de campo');
+  save('animales');
+  renderManejo();
+  renderReporteImportacionMan(movidos, window._manNotFoundGlobal||[], window._manCampoNotFoundGlobal||[]);
+}
+// Reporte persistente: antes el modal se cerraba solo (closeModal()) y la
+// única evidencia de qué pasó era un toast de unos segundos — igual
+// problema que ya tuvo el importador de Animales antes de que se corrigiera.
+function renderReporteImportacionMan(movidos, notFound, campoNotFound){
+  var total = movidos.length + notFound.length + campoNotFound.length;
+  var seccion = function(titulo, colorEstilo, filas, render){
+    if(!filas.length) return '';
+    return '<div style="margin-top:14px">'
+      +'<div style="font-weight:700;font-size:13px;margin-bottom:6px;'+colorEstilo+'">'+titulo+' ('+filas.length+')</div>'
+      +'<div class="prev-wrap" style="max-height:200px;overflow-y:auto">'+filas.map(render).join('')+'</div></div>';
+  };
+  var html='<div class="modal-hdr"><h3>Resultado del movimiento por lote</h3><button class="close-x" onclick="closeModal()">&#215;</button></div>'
+    +'<div class="modal-body">'
+    +'<div class="alert '+((notFound.length||campoNotFound.length)?'alert-warn':'alert-ok')+'">'
+    +'<b>'+movidos.length+'</b> de <b>'+total+'</b> animales movidos correctamente'
+    +(notFound.length?' · <b>'+notFound.length+'</b> caravana(s) no encontrada(s)':'')
+    +(campoNotFound.length?' · <b>'+campoNotFound.length+'</b> campo(s) destino no reconocido(s)':'')
+    +'</div>'
+    +seccion('✓ Movidos', 'color:var(--gm)', movidos, function(r){
+      return '<div class="prev-row"><span style="width:120px" class="mono">'+formatCaravana(r.caravana)+'</span>'
+        +'<span>'+r.campoOrigenNom+' → <b>'+r.campoDestNom+'</b></span></div>';
+    })
+    +seccion('✗ Caravana no encontrada', 'color:var(--r600)', notFound, function(car){
+      return '<div class="prev-row"><span style="width:120px" class="mono">'+car+'</span><span style="color:var(--txt3)">No existe en el rodeo activo</span></div>';
+    })
+    +seccion('✗ Campo destino no reconocido', 'color:var(--r600)', campoNotFound, function(txt){
+      return '<div class="prev-row"><span>'+txt+'</span></div>';
+    })
+    +'</div>'
+    +'<div class="modal-foot"><button class="btn btn-p" onclick="closeModal()">Cerrar</button></div>';
+  document.getElementById('modal-box').innerHTML=html;
 }
 
 function descargarPlantillaAnimales(){
