@@ -1461,6 +1461,75 @@ function exportarCaravanasConError(nombreModulo, filas){
   XLSX.writeFile(wb,'errores_'+nombreModulo+'_'+new Date().toISOString().slice(0,10)+'.xlsx');
 }
 
+// Distancia de Levenshtein: cantidad mínima de ediciones (insertar, borrar,
+// sustituir un carácter) para transformar un string en otro. Se usa para
+// sugerir qué caravana existente se parece más a una que no se encontró —
+// útil quando la causa real es un error de tipeo (un dígito de más, de
+// menos, o cambiado), no que el animal nunca se haya ingresado.
+function levenshtein(a, b) {
+  var m = a.length, n = b.length;
+  var dp = [];
+  for (var i = 0; i <= m; i++) dp.push([i]);
+  for (var j = 0; j <= n; j++) dp[0][j] = j;
+  for (var i = 1; i <= m; i++) {
+    for (var j = 1; j <= n; j++) {
+      if (a[i-1] === b[j-1]) dp[i][j] = dp[i-1][j-1];
+      else dp[i][j] = 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1]);
+    }
+  }
+  return dp[m][n];
+}
+// Umbral bajo (2 de 9 dígitos) a propósito: con miles de animales en el
+// rodeo, un umbral más laxo generaría sugerencias que no tienen relación
+// real con la caravana buscada, más ruido que ayuda. Máximo 3 candidatos,
+// ordenados de más a menos parecido. Si no hay ninguno dentro del umbral,
+// se informa explícitamente que puede ser un animal nunca ingresado, no
+// solo un silencio que el usuario podría interpretar como "sin sugerencia
+// disponible" sin más contexto.
+var UMBRAL_SIMILITUD_CARAVANA = 2;
+function sugerirCaravanasSimilares(caravanaNoEncontrada){
+  var digitos = caravanaNoEncontrada.replace(/^UY/,'');
+  var candidatos = state.animales
+    .map(function(a){
+      var digitosExistente = (a.caravana||'').replace(/^UY/,'');
+      if(!digitosExistente) return null;
+      var dist = levenshtein(digitos, digitosExistente);
+      return {animal:a, distancia:dist};
+    })
+    .filter(function(c){ return c && c.distancia<=UMBRAL_SIMILITUD_CARAVANA && c.distancia>0; })
+    .sort(function(a,b){ return a.distancia-b.distancia; })
+    .slice(0,3);
+  return candidatos;
+}
+// Variante de exportarCaravanasConError que agrega una columna de
+// sugerencia por similitud, para el caso donde el motivo es "no
+// encontrada" (no aplica a otros tipos de error, como raza inválida).
+function exportarCaravanasConSugerencias(nombreModulo, caravanasNoEncontradas){
+  if(!caravanasNoEncontradas || !caravanasNoEncontradas.length){ toast('No hay caravanas con error para exportar'); return; }
+  var data=[['Caravana no encontrada','Sugerencia más parecida','Distancia (dígitos)','Categoría sugerida','Diagnóstico']];
+  caravanasNoEncontradas.forEach(function(car){
+    var sugerencias = sugerirCaravanasSimilares(car);
+    if(sugerencias.length){
+      sugerencias.forEach(function(s,i){
+        data.push([
+          i===0?car:'',
+          formatCaravana(s.animal.caravana),
+          s.distancia,
+          s.animal.categoria||'—',
+          i===0?'Posible error de tipeo':''
+        ]);
+      });
+    } else {
+      data.push([car, '—', '—', '—', 'Sin candidatos similares — puede que este animal nunca se haya ingresado']);
+    }
+  });
+  var wb=XLSX.utils.book_new();
+  var ws=XLSX.utils.aoa_to_sheet(data);
+  ws['!cols']=[{wch:20},{wch:20},{wch:14},{wch:16},{wch:45}];
+  XLSX.utils.book_append_sheet(wb,ws,'Sugerencias');
+  XLSX.writeFile(wb,'sugerencias_'+nombreModulo+'_'+new Date().toISOString().slice(0,10)+'.xlsx');
+}
+
 // ── LECTOR DE BASTÓN (formato pipe-delimited) ────────────────────────────────
 // El bastón de lectura de caravanas digitales exporta un reporte con
 // estructura "[|IDENTIFICADOR|FECHA|HORA|...|]" por línea. La caravana real
@@ -1572,6 +1641,8 @@ function renderBastonResultado(){
   }).join('');
   var noEncontradosHtml = _bastonNoEncontrados.length
     ? '<div style="margin-top:12px"><div style="font-weight:700;font-size:12px;color:var(--r600)">✗ No encontradas en el rodeo ('+_bastonNoEncontrados.length+')</div>'
+      +'<button class="btn btn-d btn-sm" style="margin:6px 6px 6px 0" onclick="exportarCaravanasConError(\'lector_baston\',_bastonNoEncontrados)">&#8681; Descargar errores</button>'
+      +'<button class="btn btn-s btn-sm" style="margin:6px 0" onclick="exportarCaravanasConSugerencias(\'lector_baston\',_bastonNoEncontrados)">&#8681; Descargar con sugerencias</button>'
       +'<div class="prev-wrap" style="max-height:150px;overflow-y:auto">'+_bastonNoEncontrados.map(function(c){
         return '<div class="prev-row"><span class="mono">'+formatCaravana(c)+'</span></div>';
       }).join('')+'</div></div>'
@@ -3605,7 +3676,8 @@ function processEntFile(file){
     var ec=document.getElementById('ev-cnt');if(ec)ec.textContent=cnt+' sel.';
     window._entNotFoundGlobal = notFound;
     var msg='<div class="alert '+(notFound.length?'alert-warn':'alert-ok')+'" style="margin-top:8px">'+matched+' hembras seleccionadas'
-      +(notFound.length?'. No encontradas: '+notFound.join(', ')+' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'entore\',window._entNotFoundGlobal)">&#8681; Descargar</button>':'')+'</div>';
+      +(notFound.length?'. No encontradas: '+notFound.join(', ')+' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'entore\',window._entNotFoundGlobal)">&#8681; Descargar</button>'
+      +' <button class="btn btn-s btn-sm" onclick="exportarCaravanasConSugerencias(\'entore\',window._entNotFoundGlobal)">&#8681; Con sugerencias</button>':'')+'</div>';
     document.getElementById('ent-imp-msg').innerHTML=msg;
   });
 }
@@ -3878,7 +3950,8 @@ function processDestFile(file){
     var dc=document.getElementById('dest-cnt');if(dc)dc.textContent=cnt+' sel.';
     window._destNotFoundGlobal = notFound;
     document.getElementById('dest-lote-msg').innerHTML='<div class="alert '+(notFound.length?'alert-warn':'alert-ok')+'" style="margin-top:8px">'+matched+' terneros seleccionados'
-      +(notFound.length?'. No encontrados: '+notFound.join(', ')+' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'destete\',window._destNotFoundGlobal)">&#8681; Descargar</button>':'')+'</div>';
+      +(notFound.length?'. No encontrados: '+notFound.join(', ')+' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'destete\',window._destNotFoundGlobal)">&#8681; Descargar</button>'
+      +' <button class="btn btn-s btn-sm" onclick="exportarCaravanasConSugerencias(\'destete\',window._destNotFoundGlobal)">&#8681; Con sugerencias</button>':'')+'</div>';
   });
 }
 function promocionNoviembre(){
@@ -6015,7 +6088,8 @@ function renderVtaPreview(notFound){
   var msg='';
   if(_impVta.length) msg+='<div class="alert alert-ok">'+_impVta.length+' ventas listas para importar.</div>';
   if(notFound&&notFound.length) msg+='<div class="alert alert-warn">No encontrados ('+notFound.length+'): '+notFound.slice(0,8).join(', ')+(notFound.length>8?'…':'')
-    +' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'ventas\',window._vtaNotFoundGlobal)">&#8681; Descargar errores</button></div>';
+    +' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'ventas\',window._vtaNotFoundGlobal)">&#8681; Descargar errores</button>'
+    +' <button class="btn btn-s btn-sm" onclick="exportarCaravanasConSugerencias(\'ventas\',window._vtaNotFoundGlobal)">&#8681; Con sugerencias</button></div>';
   if(!_impVta.length){el.innerHTML=msg||'<div class="alert alert-warn">Sin filas válidas.</div>';return;}
   el.innerHTML=msg
     +'<div class="tbl-wrap" style="max-height:260px"><table><thead><tr><th>Caravana</th><th>Precio</th><th>Comprador</th><th>Feria</th></tr></thead><tbody>'
@@ -6171,7 +6245,8 @@ function renderReporteImportacionMan(movidos, notFound, campoNotFound){
       return '<div class="prev-row"><span>'+txt+'</span></div>';
     })
     +'</div>'
-    +((notFound.length||campoNotFound.length)?'<div style="margin-top:10px"><button class="btn btn-d btn-sm" onclick=\'exportarCaravanasConError("manejo",'+JSON.stringify(notFound.concat(campoNotFound))+')\'>&#8681; Descargar errores</button></div>':'')
+    +((notFound.length||campoNotFound.length)?'<div style="margin-top:10px"><button class="btn btn-d btn-sm" onclick=\'exportarCaravanasConError("manejo",'+JSON.stringify(notFound.concat(campoNotFound))+')\'>&#8681; Descargar errores</button>'
+      +(notFound.length?' <button class="btn btn-s btn-sm" onclick=\'exportarCaravanasConSugerencias("manejo",'+JSON.stringify(notFound)+')\'>&#8681; Sugerencias para no encontradas</button>':'')+'</div>':'')
     +'<div class="modal-foot"><button class="btn btn-p" onclick="closeModal()">Cerrar</button></div>';
   document.getElementById('modal-box').innerHTML=html;
 }
