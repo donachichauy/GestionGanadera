@@ -47,6 +47,13 @@ getRedirectResult(_auth).then(function(result) {
   }
 }).catch(function(err) {
   console.warn('Redirect result error:', err.code, err.message);
+  // Mismo error de storage puede aparecer acá, al volver de Google — sin
+  // este mensaje, el usuario ve la pantalla de login sin ninguna pista de
+  // qué pasó, solo un log en consola que nunca va a mirar.
+  if(err && err.message && (err.message.indexOf('sessionStorage')>-1 || err.message.indexOf('initial state')>-1)){
+    authMsg('No se pudo completar el inicio de sesión porque el navegador bloqueó el almacenamiento temporal necesario. '
+      +'Probá salir del modo incógnito/privado, permitir cookies de terceros, o usar otro navegador.','');
+  }
 });
 
 // Auth state observer — fires on login/logout
@@ -1110,6 +1117,19 @@ async function doLoginGoogle() {
   var FB = window._FB;
   if(!FB){ authMsg('Firebase no está listo. Recargue la página.',''); return; }
   authMsg('','');
+  // Mensaje explicativo para el error real de Firebase ("Unable to save/
+  // process initial state... sessionStorage inaccessible") — ocurre cuando
+  // el navegador bloquea o particiona sessionStorage (modo incógnito/privado,
+  // protección de rastreo entre sitios en Safari, o una configuración de
+  // cookies de terceros restrictiva). Ni signInWithPopup ni signInWithRedirect
+  // pueden completar el login sin ese almacenamiento — probar el otro método
+  // no resuelve nada porque ambos dependen de lo mismo.
+  var esErrorStorage = function(e){
+    return e && e.message && (e.message.indexOf('sessionStorage')>-1 || e.message.indexOf('initial state')>-1 || e.message.indexOf('storage')>-1);
+  };
+  var mensajeStorage = 'No se pudo iniciar sesión porque el navegador está bloqueando el almacenamiento temporal que Google necesita para el login. '
+    +'Esto pasa seguido en modo incógnito/privado, o con la protección de rastreo entre sitios activada (común en Safari). '
+    +'Probá: salir del modo incógnito, permitir cookies de terceros para este sitio, o abrir la app en otro navegador (Chrome funciona de forma más confiable para esto).';
   try {
     // Try popup first (desktop/modern browsers)
     await FB.signInWithPopup(FB.auth, FB.gp);
@@ -1118,13 +1138,22 @@ async function doLoginGoogle() {
     var popupErrors = ['auth/popup-blocked','auth/popup-closed-by-user',
                        'auth/cancelled-popup-request','auth/operation-not-supported-in-this-environment',
                        'auth/web-storage-unsupported'];
-    if(popupErrors.indexOf(e.code) > -1 || e.message.indexOf('sessionStorage') > -1 || e.message.indexOf('storage') > -1) {
-      // Popup blocked or storage issue → use redirect
+    if(esErrorStorage(e)){
+      // El primer intento ya falló por bloqueo de storage — el redirect
+      // tiene la misma dependencia, así que no vale la pena intentarlo:
+      // se explica el problema real de una vez, en vez de fallar dos veces
+      // con mensajes distintos y confusos.
+      authMsg(mensajeStorage,'');
+      return;
+    }
+    if(popupErrors.indexOf(e.code) > -1) {
+      // Popup blocked (no es problema de storage) → sí vale la pena el redirect
       authMsg('','Redirigiendo a Google...');
       try {
         await FB.signInWithRedirect(FB.auth, FB.gp);
       } catch(e2) {
-        authMsg('Error al iniciar sesión: '+e2.message,'');
+        if(esErrorStorage(e2)) authMsg(mensajeStorage,'');
+        else authMsg('Error al iniciar sesión: '+e2.message,'');
       }
     } else if(e.code==='auth/popup-closed-by-user') {
       authMsg('Ventana cerrada. Intente nuevamente.','');
