@@ -1439,6 +1439,27 @@ function getAnimal(id){return state.animales.find(function(a){return a.id===id})
 function getAnimalPorCaravana(caravanaNormalizada){
   return state.animales.find(function(a){return a.caravana===caravanaNormalizada;})||null;
 }
+// Exportación genérica de caravanas con error, reutilizable en cualquier
+// importador por lote (alta/actualización de Animales, Manejo, Compras,
+// Ventas, Entore, Cría, Destete). Antes de esto, cada importador solo
+// mostraba las caravanas fallidas en pantalla (algunos truncadas a 8 para
+// no saturar el mensaje), sin ninguna forma de descargarlas para corregir
+// la planilla y reintentar. filas puede ser un array de strings (caravana
+// cruda) o de objetos {caravana, motivo} si hay un motivo específico por fila.
+function exportarCaravanasConError(nombreModulo, filas){
+  if(!filas || !filas.length){ toast('No hay caravanas con error para exportar'); return; }
+  var data=[['Caravana','Motivo']].concat(
+    filas.map(function(f){
+      if(typeof f === 'string') return [f, 'No encontrada en el rodeo'];
+      return [f.caravana||'', f.motivo||'No encontrada en el rodeo'];
+    })
+  );
+  var wb=XLSX.utils.book_new();
+  var ws=XLSX.utils.aoa_to_sheet(data);
+  ws['!cols']=[{wch:18},{wch:40}];
+  XLSX.utils.book_append_sheet(wb,ws,'Errores');
+  XLSX.writeFile(wb,'errores_'+nombreModulo+'_'+new Date().toISOString().slice(0,10)+'.xlsx');
+}
 
 // ── LECTOR DE BASTÓN (formato pipe-delimited) ────────────────────────────────
 // El bastón de lectura de caravanas digitales exporta un reporte con
@@ -3102,7 +3123,11 @@ function renderActAniPreview(){
   var ok=_impActAni.filter(function(r){return !r._e.length;}).length;
   var bad=_impActAni.length-ok;
   if(!_impActAni.length){el.innerHTML='<div class="alert alert-warn">Sin filas válidas para procesar.</div>';return;}
+  var conError = _impActAni.filter(function(r){return r._e.length>0;}).map(function(r){
+    return {caravana:r.caravana, motivo:r._e.join('; ')};
+  });
   var html='<div class="alert '+(bad?'alert-warn':'alert-ok')+'" style="margin-top:12px">'+_impActAni.length+' filas — <b>'+ok+' listas para actualizar</b>'+(bad?', '+bad+' con errores':'')+'</div>'
+    +(bad?'<div style="margin-bottom:8px"><button class="btn btn-d btn-sm" onclick=\'exportarCaravanasConError("actualizar_animales",'+JSON.stringify(conError)+')\'>&#8681; Descargar errores</button></div>':'')
     +'<div class="prev-wrap"><div class="prev-hdr"><span style="width:110px">Caravana</span><span>Campos a actualizar</span></div>'
     +_impActAni.map(function(r){
       var camposTxt=Object.keys(r.cambios).length
@@ -3578,7 +3603,9 @@ function processEntFile(file){
     });
     var cnt=document.querySelectorAll('#ev-chips .chip.on').length;
     var ec=document.getElementById('ev-cnt');if(ec)ec.textContent=cnt+' sel.';
-    var msg='<div class="alert '+(notFound.length?'alert-warn':'alert-ok')+'" style="margin-top:8px">'+matched+' hembras seleccionadas'+(notFound.length?'. No encontradas: '+notFound.join(', '):'')+'</div>';
+    window._entNotFoundGlobal = notFound;
+    var msg='<div class="alert '+(notFound.length?'alert-warn':'alert-ok')+'" style="margin-top:8px">'+matched+' hembras seleccionadas'
+      +(notFound.length?'. No encontradas: '+notFound.join(', ')+' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'entore\',window._entNotFoundGlobal)">&#8681; Descargar</button>':'')+'</div>';
     document.getElementById('ent-imp-msg').innerHTML=msg;
   });
 }
@@ -3758,7 +3785,11 @@ function processCriasFile(file){
     });
     var ok=_impCrias.filter(function(r){return!r._e.length}).length;
     var bad=_impCrias.length-ok;
+    var conErrorCrias = _impCrias.filter(function(r){return r._e.length>0;}).map(function(r){
+      return {caravana:r.madreCaravana||'(sin madre)', motivo:'Fecha: '+(r.fechaNac||'—')+' — '+r._e.join('; ')};
+    });
     var html='<div class="alert '+(bad?'alert-warn':'alert-ok')+'" style="margin-top:12px">'+_impCrias.length+' registros — <b>'+ok+' válidos</b>'+(bad?', '+bad+' con errores':'')+'</div>'
+      +(bad?'<div style="margin-bottom:8px"><button class="btn btn-d btn-sm" onclick=\'exportarCaravanasConError("crias",'+JSON.stringify(conErrorCrias)+')\'>&#8681; Descargar errores</button></div>':'')
       +'<div class="prev-wrap"><div class="prev-hdr"><span style="width:100px">Fecha</span><span style="width:100px">Madre</span><span style="width:100px">Padre</span><span style="width:50px">Sexo</span><span style="width:70px">Peso</span></div>'
       +_impCrias.map(function(r){return'<div class="prev-row '+(r._e.length?'prev-err':'prev-ok')+'">'
         +'<span style="width:100px">'+r.fechaNac+'</span><span style="width:100px" class="mono">'+r.madreCaravana+'</span><span style="width:100px" class="mono">'+(r.padreCaravana||'—')+'</span><span style="width:50px">'+r.sexo+'</span><span>'+(r.peso||'—')+(r._e.length?' <span style="color:var(--r600);font-size:10px">'+r._e.join(', ')+'</span>':'')+'</span></div>'}).join('')+'</div>';
@@ -3845,7 +3876,9 @@ function processDestFile(file){
     });
     var cnt=document.querySelectorAll('#dest-chips .chip.on').length;
     var dc=document.getElementById('dest-cnt');if(dc)dc.textContent=cnt+' sel.';
-    document.getElementById('dest-lote-msg').innerHTML='<div class="alert '+(notFound.length?'alert-warn':'alert-ok')+'" style="margin-top:8px">'+matched+' terneros seleccionados'+(notFound.length?'. No encontrados: '+notFound.join(', '):'')+'</div>';
+    window._destNotFoundGlobal = notFound;
+    document.getElementById('dest-lote-msg').innerHTML='<div class="alert '+(notFound.length?'alert-warn':'alert-ok')+'" style="margin-top:8px">'+matched+' terneros seleccionados'
+      +(notFound.length?'. No encontrados: '+notFound.join(', ')+' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'destete\',window._destNotFoundGlobal)">&#8681; Descargar</button>':'')+'</div>';
   });
 }
 function promocionNoviembre(){
@@ -5860,16 +5893,24 @@ function processComFile(file){
       feria:findCol(hdrs,['feria','origen']),precio:findCol(hdrs,['precio']),
       peso:findCol(hdrs,['peso']),fecha:findCol(hdrs,['fecha'])};
     _impCom=[];
+    var camposSinReconocer=[];
     rows.slice(hRow+1).forEach(function(row){
       var car=normalizeCaravana(ci.car>-1?String(row[ci.car]||''):'');
       if(!car||car.length<3)return;
       var campoNom=ci.campo>-1?String(row[ci.campo]||'').trim():'';
-      var campoObj=state.campos.find(function(c){return c.nombre.toLowerCase()===campoNom.toLowerCase();});
+      // resolveCampoPorPrefijo prueba primero por sigla, luego por nombre
+      // completo — antes esto comparaba solo por nombre exacto, y si no
+      // matcheaba, el animal se daba de alta sin campo asignado en
+      // silencio, sin ningún aviso al usuario.
+      var campoRes = campoNom ? resolveCampoPorPrefijo(campoNom) : {campoId:'',campoNom:''};
+      if(campoNom && !campoRes.campoId){
+        camposSinReconocer.push({caravana:car, motivo:'Campo "'+campoNom+'" no reconocido — se importó sin campo asignado'});
+      }
       _impCom.push({
         caravana:car,
         categoria:ci.cat>-1?String(row[ci.cat]||'').trim():'',
         raza:ci.raza>-1?String(row[ci.raza]||'').trim():'',
-        campoId:campoObj?campoObj.id:'',
+        campoId:campoRes.campoId||'',
         campoNom:campoNom,
         feria:ci.feria>-1?String(row[ci.feria]||'').trim():'',
         precio:ci.precio>-1?String(row[ci.precio]||'').trim():'',
@@ -5877,13 +5918,18 @@ function processComFile(file){
         fecha:ci.fecha>-1?String(row[ci.fecha]||'').trim():'',
       });
     });
-    renderComPreview();
+    renderComPreview(camposSinReconocer);
   });
 }
-function renderComPreview(){
+function renderComPreview(camposSinReconocer){
   var el=document.getElementById('imp-com-result');
+  window._comErroresGlobal = camposSinReconocer||[];
   if(!_impCom.length){el.innerHTML='<div class="alert alert-warn">Sin filas válidas para importar.</div>';return;}
-  el.innerHTML='<div class="alert alert-ok">'+_impCom.length+' compras listas para importar.</div>'
+  var avisoErrores = (camposSinReconocer&&camposSinReconocer.length)
+    ? '<div class="alert alert-warn">'+camposSinReconocer.length+' fila(s) con campo no reconocido — se importaron sin campo asignado. '
+      +'<button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'compras\',window._comErroresGlobal)">&#8681; Descargar errores</button></div>'
+    : '';
+  el.innerHTML='<div class="alert alert-ok">'+_impCom.length+' compras listas para importar.</div>'+avisoErrores
     +'<div class="tbl-wrap" style="max-height:260px"><table><thead><tr><th>Caravana</th><th>Categoría</th><th>Campo</th><th>Feria</th><th>Precio</th></tr></thead><tbody>'
     +_impCom.map(function(r){return'<tr><td class="mono">'+formatCaravana(r.caravana)+'</td><td>'+(r.categoria||'—')+'</td><td>'+(r.campoNom||'—')+'</td><td>'+(r.feria||'—')+'</td><td>'+(r.precio||'—')+'</td></tr>';}).join('')
     +'</tbody></table></div>';
@@ -5965,9 +6011,11 @@ function processVtaFile(file){
 }
 function renderVtaPreview(notFound){
   var el=document.getElementById('imp-vta-result');
+  window._vtaNotFoundGlobal = notFound||[];
   var msg='';
   if(_impVta.length) msg+='<div class="alert alert-ok">'+_impVta.length+' ventas listas para importar.</div>';
-  if(notFound&&notFound.length) msg+='<div class="alert alert-warn">No encontrados ('+notFound.length+'): '+notFound.slice(0,8).join(', ')+(notFound.length>8?'…':'')+'</div>';
+  if(notFound&&notFound.length) msg+='<div class="alert alert-warn">No encontrados ('+notFound.length+'): '+notFound.slice(0,8).join(', ')+(notFound.length>8?'…':'')
+    +' <button class="btn btn-d btn-sm" style="margin-left:6px" onclick="exportarCaravanasConError(\'ventas\',window._vtaNotFoundGlobal)">&#8681; Descargar errores</button></div>';
   if(!_impVta.length){el.innerHTML=msg||'<div class="alert alert-warn">Sin filas válidas.</div>';return;}
   el.innerHTML=msg
     +'<div class="tbl-wrap" style="max-height:260px"><table><thead><tr><th>Caravana</th><th>Precio</th><th>Comprador</th><th>Feria</th></tr></thead><tbody>'
@@ -6123,6 +6171,7 @@ function renderReporteImportacionMan(movidos, notFound, campoNotFound){
       return '<div class="prev-row"><span>'+txt+'</span></div>';
     })
     +'</div>'
+    +((notFound.length||campoNotFound.length)?'<div style="margin-top:10px"><button class="btn btn-d btn-sm" onclick=\'exportarCaravanasConError("manejo",'+JSON.stringify(notFound.concat(campoNotFound))+')\'>&#8681; Descargar errores</button></div>':'')
     +'<div class="modal-foot"><button class="btn btn-p" onclick="closeModal()">Cerrar</button></div>';
   document.getElementById('modal-box').innerHTML=html;
 }
