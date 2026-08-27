@@ -1407,6 +1407,150 @@ function generarSiglaCampo(nombre){
   return sigla+n;
 }
 function getAnimal(id){return state.animales.find(function(a){return a.id===id})||null}
+function getAnimalPorCaravana(caravanaNormalizada){
+  return state.animales.find(function(a){return a.caravana===caravanaNormalizada;})||null;
+}
+
+// ── LECTOR DE BASTÓN (formato pipe-delimited) ────────────────────────────────
+// El bastón de lectura de caravanas digitales exporta un reporte con
+// estructura "[|IDENTIFICADOR|FECHA|HORA|...|]" por línea. La caravana real
+// son los ÚLTIMOS 9 CARACTERES del segundo campo (separado por "|"), no una
+// posición fija desde el inicio — el prefijo puede variar en longitud según
+// el dispositivo, pero la caravana en el sistema siempre tiene 9 dígitos,
+// así que anclar desde el final es más robusto que contar desde el principio.
+// Verificado contra una planilla real de 50 lecturas antes de implementar.
+function parseBastonTexto(texto){
+  var lineas = texto.split(/\r?\n/).map(function(l){return l.trim();}).filter(function(l){return l.length>0;});
+  var caravanas = [];
+  lineas.forEach(function(linea){
+    // Tolera con o sin corchetes envolventes, y espacios extra alrededor de "|"
+    var limpio = linea.replace(/^\[|\]$/g,'').trim();
+    var campos = limpio.split('|');
+    if(campos.length<2) return;
+    var identificador = (campos[1]||'').trim();
+    if(identificador.length<9) return;
+    var ultimos9 = identificador.slice(-9);
+    if(/^\d{9}$/.test(ultimos9) && caravanas.indexOf(ultimos9)===-1){
+      caravanas.push(ultimos9);
+    }
+  });
+  return caravanas; // array de strings de 9 dígitos, sin prefijo UY, sin duplicados
+}
+
+// Modal genérico: lee el archivo de texto del bastón, valida cada caravana
+// contra el rodeo (salvo que soloAltas=true, donde se admite cualquier
+// caravana porque el animal todavía no existe), y muestra un listado con
+// selección múltiple ("Todas" incluido). Al confirmar, llama a onConfirmar
+// con el array de animales (o caravanas crudas si es alta) seleccionados —
+// cada pantalla que use esto (Manejo, Compras, Ventas, Mortandad) decide
+// qué hacer con esa selección.
+var _bastonSeleccion=[];
+var _bastonEncontrados=[];
+var _bastonNoEncontrados=[];
+var _bastonSoloAltas=false;
+var _bastonOnConfirmar=null;
+var _bastonFuncionPlantillaAlta='descargarPlantillaAltasBaston';
+function showLectorBaston(opciones){
+  opciones = opciones || {};
+  _bastonSoloAltas = !!opciones.soloAltas;
+  _bastonOnConfirmar = opciones.onConfirmar || function(){};
+  _bastonFuncionPlantillaAlta = opciones.funcionPlantillaAlta || 'descargarPlantillaAltasBaston';
+  _bastonSeleccion=[];_bastonEncontrados=[];_bastonNoEncontrados=[];
+  openModal('<div class="modal-hdr"><h3>Leer archivo del bastón</h3><button class="close-x" onclick="closeModal()">&#215;</button></div>'
+    +'<div class="modal-body">'
+    +'<div class="alert alert-info">Suba el reporte de texto exportado por el bastón (formato con caravanas separadas por "|"). '
+    +(_bastonSoloAltas?'Al ser un alta, no se valida contra el rodeo — las caravanas leídas se toman como nuevas.':'Se valida que cada caravana exista en el rodeo activo.')
+    +'</div>'
+    +'<div class="drop-zone" id="dz-baston" onclick="document.getElementById(\'fi-baston\').click()" ondragover="event.preventDefault();this.classList.add(\'drag\')" ondragleave="this.classList.remove(\'drag\')" ondrop="handleDropBaston(event)">'
+    +'<div class="ico">&#128196;</div><h4>Clic o arrastre el archivo del bastón</h4><p>.txt · .csv</p>'
+    +'</div>'
+    +'<input type="file" id="fi-baston" accept=".txt,.csv" style="display:none" onchange="procesarArchivoBaston(this.files[0])">'
+    +'<div id="baston-resultado"></div>'
+    +'</div>'
+    +'<div class="modal-foot"><button class="btn btn-s" onclick="closeModal()">Cancelar</button>'
+    +'<button class="btn btn-p" id="btn-baston-confirmar" style="display:none" onclick="confirmarSeleccionBaston()">Continuar</button></div>','w800');
+}
+function handleDropBaston(ev){ev.preventDefault();document.getElementById('dz-baston').classList.remove('drag');procesarArchivoBaston(ev.dataTransfer.files[0]);}
+function procesarArchivoBaston(file){
+  if(!file)return;
+  var reader = new FileReader();
+  reader.onload = function(e){
+    var caravanasLeidas = parseBastonTexto(e.target.result);
+    if(!caravanasLeidas.length){
+      document.getElementById('baston-resultado').innerHTML='<div class="alert alert-err">No se reconoció ninguna caravana en el archivo.</div>';
+      return;
+    }
+    _bastonEncontrados=[];_bastonNoEncontrados=[];
+    caravanasLeidas.forEach(function(car9){
+      var caravanaCompleta='UY'+car9;
+      if(_bastonSoloAltas){
+        _bastonEncontrados.push({caravana:caravanaCompleta, animal:null});
+        return;
+      }
+      var animal=getAnimalPorCaravana(caravanaCompleta);
+      if(animal) _bastonEncontrados.push({caravana:caravanaCompleta, animal:animal});
+      else _bastonNoEncontrados.push(caravanaCompleta);
+    });
+    _bastonSeleccion = _bastonEncontrados.map(function(e){return e.caravana;});
+    renderBastonResultado();
+  };
+  reader.readAsText(file);
+}
+function renderBastonResultado(){
+  var el = document.getElementById('baston-resultado');
+  var total = _bastonEncontrados.length + _bastonNoEncontrados.length;
+  // Para altas no tiene sentido el listado con checkboxes por animal —
+  // no hay datos de rodeo que mostrar (el animal no existe todavía), y
+  // completar 50 formularios individuales es mucho más trabajo que
+  // completar una planilla Excel donde se puede pegar el mismo valor
+  // (categoría, raza, campo) en muchas filas de una vez.
+  if(_bastonSoloAltas){
+    var caravanasAlta = _bastonEncontrados.map(function(e){return e.caravana;});
+    el.innerHTML = '<div class="alert alert-ok" style="margin-top:12px">'+caravanasAlta.length+' caravana(s) leída(s).</div>'
+      +'<div style="margin:12px 0"><button class="btn btn-p" onclick=\'window['+JSON.stringify(_bastonFuncionPlantillaAlta)+']('+JSON.stringify(caravanasAlta)+')\'>&#8681; Descargar plantilla con estas caravanas</button></div>'
+      +'<p style="font-size:12px;color:var(--txt3)">Se genera un Excel con una fila por caravana leída. Complete el resto de las columnas (categoría, raza, campo, etc.) y súbalo desde "Importar Excel" en Animales.</p>';
+    document.getElementById('btn-baston-confirmar').style.display='none';
+    return;
+  }
+  var filas = _bastonEncontrados.map(function(e){
+    var marcado = _bastonSeleccion.indexOf(e.caravana)>-1;
+    var detalle = e.animal ? (e.animal.categoria||'—')+' · '+(e.animal.raza||'—')+' · '+(getCampo(e.animal.campoId).nombre||'—') : 'Alta nueva';
+    return '<div style="display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--brdf);border-radius:var(--rad);margin-bottom:4px">'
+      +'<input type="checkbox" '+(marcado?'checked':'')+' onchange="toggleBastonSel(\''+e.caravana+'\',this.checked)" style="width:16px;height:16px">'
+      +'<div style="flex:1"><div style="font-family:monospace;font-weight:700;font-size:13px">'+formatCaravana(e.caravana)+'</div>'
+      +'<div style="font-size:11px;color:var(--txt3)">'+detalle+'</div></div></div>';
+  }).join('');
+  var noEncontradosHtml = _bastonNoEncontrados.length
+    ? '<div style="margin-top:12px"><div style="font-weight:700;font-size:12px;color:var(--r600)">✗ No encontradas en el rodeo ('+_bastonNoEncontrados.length+')</div>'
+      +'<div class="prev-wrap" style="max-height:150px;overflow-y:auto">'+_bastonNoEncontrados.map(function(c){
+        return '<div class="prev-row"><span class="mono">'+formatCaravana(c)+'</span></div>';
+      }).join('')+'</div></div>'
+    : '';
+  el.innerHTML = '<div class="alert '+(_bastonNoEncontrados.length?'alert-warn':'alert-ok')+'" style="margin-top:12px">'
+    +_bastonEncontrados.length+' de '+total+' caravanas '+(_bastonSoloAltas?'leídas':'encontradas')
+    +(_bastonNoEncontrados.length?' · '+_bastonNoEncontrados.length+' no encontrada(s)':'')+'</div>'
+    +(_bastonEncontrados.length?'<div style="margin:8px 0"><button class="btn btn-s btn-sm" onclick="seleccionarTodoBaston(true)">Seleccionar todas</button> '
+      +'<button class="btn btn-s btn-sm" onclick="seleccionarTodoBaston(false)">Deseleccionar todas</button></div>':'')
+    +filas+noEncontradosHtml;
+  var btn=document.getElementById('btn-baston-confirmar');
+  if(_bastonSeleccion.length){btn.style.display='inline-flex';btn.textContent='Continuar con '+_bastonSeleccion.length+' animal(es)';}
+  else btn.style.display='none';
+}
+function toggleBastonSel(caravana,marcado){
+  if(marcado){ if(_bastonSeleccion.indexOf(caravana)===-1)_bastonSeleccion.push(caravana); }
+  else { _bastonSeleccion=_bastonSeleccion.filter(function(c){return c!==caravana;}); }
+  var btn=document.getElementById('btn-baston-confirmar');
+  if(_bastonSeleccion.length){btn.style.display='inline-flex';btn.textContent='Continuar con '+_bastonSeleccion.length+' animal(es)';}
+  else btn.style.display='none';
+}
+function seleccionarTodoBaston(marcarTodo){
+  _bastonSeleccion = marcarTodo ? _bastonEncontrados.map(function(e){return e.caravana;}) : [];
+  renderBastonResultado();
+}
+function confirmarSeleccionBaston(){
+  var seleccionados = _bastonEncontrados.filter(function(e){return _bastonSeleccion.indexOf(e.caravana)>-1;});
+  if(_bastonOnConfirmar) _bastonOnConfirmar(seleccionados);
+}
 // Ejercicio ganadero: finaliza 30/junio. La edad se calcula al 30/jun del ejercicio actual.
 function calcEdad(anioNac){
   if(!anioNac)return'—';
@@ -4379,6 +4523,7 @@ function renderCompras(){
 
   document.getElementById('content').innerHTML =
     '<div class="panel"><div class="panel-hdr"><h3>Compras en Feria</h3><div class="btns">'
+    +'<button class="btn btn-s btn-sm" onclick="showLectorBaston({soloAltas:true,funcionPlantillaAlta:\'descargarPlantillaComprasBaston\'})">&#128220; Leer bastón</button>'
     +'<button class="btn btn-xls btn-sm" onclick="showImportComprasModal()">&#8679; Importar Excel</button>'
     +'<button class="btn btn-p btn-sm" onclick="newCompra()">+ Nueva compra</button>'
     +'</div></div>'
@@ -4457,7 +4602,7 @@ function delCompra(id){
 
 // ── VENTAS ────────────────────────────────────────────────────────────────────
 function renderVentas(){
-  var hdr='<div class="panel-hdr"><h3>Ventas</h3><div class="btns"><button class="btn btn-xls btn-sm" onclick="showImportVentasModal()">↑ Importar Excel</button><button class="btn btn-p btn-sm" onclick="newVenta()">+ Nueva venta</button></div></div>';
+  var hdr='<div class="panel-hdr"><h3>Ventas</h3><div class="btns"><button class="btn btn-s btn-sm" onclick="showLectorBaston({onConfirmar:onBastonVenta})">&#128220; Leer bastón</button><button class="btn btn-xls btn-sm" onclick="showImportVentasModal()">↑ Importar Excel</button><button class="btn btn-p btn-sm" onclick="newVenta()">+ Nueva venta</button></div></div>';
   if(isMobile()){
     var cards=state.ventas.length?state.ventas.map(function(v){
       var a=getAnimal(v.animalId);
@@ -4555,6 +4700,46 @@ function saveVenta(){
   }
   save('ventas'); closeModal(); renderVentas(); toast('Venta guardada');
 }
+// Callback del lector de bastón para Ventas: pide los datos comunes de la
+// venta (fecha, precio, feria, comprador — normalmente iguales para todo
+// un lote vendido el mismo día) y los aplica a todos los seleccionados.
+function onBastonVenta(seleccionados){
+  if(!seleccionados.length){toast('No hay animales seleccionados');return;}
+  openModal('<div class="modal-hdr"><h3>Datos de la venta</h3><button class="close-x" onclick="closeModal()">&#215;</button></div>'
+    +'<div class="modal-body">'
+    +'<div class="alert alert-info">Se van a registrar <b>'+seleccionados.length+'</b> venta(s) con estos datos comunes.</div>'
+    +'<div class="fgrid">'
+    +'<div class="field"><label>Fecha</label><input id="baston-vt-fec" type="date" value="'+new Date().toISOString().slice(0,10)+'"></div>'
+    +'<div class="field"><label>Precio unitario</label><input id="baston-vt-pre" type="number" inputmode="decimal"></div>'
+    +'<div class="field"><label>Comprador</label><input id="baston-vt-com"></div>'
+    +'<div class="field"><label>Feria</label><input id="baston-vt-fer"></div>'
+    +'</div></div>'
+    +'<div class="modal-foot"><button class="btn btn-s" onclick="closeModal()">Cancelar</button>'
+    +'<button class="btn btn-p" onclick=\'aplicarBastonVenta('+JSON.stringify(seleccionados.map(function(s){return s.animal.id;}))+')\'>Registrar ventas</button></div>');
+}
+function aplicarBastonVenta(animalIds){
+  var fec=document.getElementById('baston-vt-fec').value;
+  if(!fec){toast('Ingrese la fecha');return}
+  var precio=document.getElementById('baston-vt-pre').value;
+  var comprador=document.getElementById('baston-vt-com').value.trim();
+  var feria=document.getElementById('baston-vt-fer').value.trim();
+  var count=0;
+  animalIds.forEach(function(id){
+    var anim=getAnimal(id);
+    if(!anim)return;
+    var nv=Object.assign({id:uid()},{
+      fecha:fec, animalId:id, caravana:anim.caravana, categoria:anim.categoria,
+      precio:precio, peso:anim.peso||'', comprador:comprador, feria:feria, obs:'Registrado vía lector de bastón'
+    });
+    state.ventas.push(nv);
+    saveItem('ventas', nv);
+    anim.estado='vendido';
+    saveItem('animales',anim);
+    count++;
+  });
+  save('ventas');closeModal();renderVentas();
+  toast(count+' venta(s) registrada(s)');
+}
 function delVenta(id){
   confirm2('¿Eliminar esta venta?',function(){
     deleteItem('ventas',id);
@@ -4571,7 +4756,7 @@ function renderMuertes(){
     if(!_mtSearch) return true;
     return (m.caravana||'').toLowerCase().indexOf(_mtSearch.toLowerCase())>-1;
   });
-  var hdr='<div class="panel-hdr"><h3>Mortandad</h3><button class="btn btn-p btn-sm" onclick="newMuerte()">+ Registrar muerte</button></div>'
+  var hdr='<div class="panel-hdr"><h3>Mortandad</h3><div class="btns"><button class="btn btn-s btn-sm" onclick="showLectorBaston({onConfirmar:onBastonMortandad})">&#128220; Leer bastón</button><button class="btn btn-p btn-sm" onclick="newMuerte()">+ Registrar muerte</button></div></div>'
     +'<div class="panel-body" style="padding-bottom:4px"><div class="filters">'
     +'<div class="field"><label>Buscar</label><input id="mt-search" value="'+_mtSearch+'" inputmode="numeric" oninput="_mtSearch=this.value;conFocoPreservado(renderMuertes)" placeholder="Caravana..."></div>'
     +'</div></div>';
@@ -4687,6 +4872,45 @@ function saveMuerte(){
   // Mark animal as muerto
   if(anim){ anim.estado='muerto'; saveItem('animales',anim); }
   save('muertes'); closeModal(); renderMuertes(); toast('Muerte registrada');
+}
+// Callback del lector de bastón para Mortandad: pide fecha y causa común
+// (normalmente iguales si se detectan varios animales muertos en la misma
+// recorrida) y registra una muerte por cada animal seleccionado.
+function onBastonMortandad(seleccionados){
+  if(!seleccionados.length){toast('No hay animales seleccionados');return;}
+  var CAUSAS = ['Enfermedad','Accidente','Parto','Predador','Desconocida','Otra'];
+  openModal('<div class="modal-hdr"><h3>Datos de la mortandad</h3><button class="close-x" onclick="closeModal()">&#215;</button></div>'
+    +'<div class="modal-body">'
+    +'<div class="alert alert-info">Se van a registrar <b>'+seleccionados.length+'</b> muerte(s) con estos datos comunes.</div>'
+    +'<div class="fgrid">'
+    +'<div class="field"><label>Fecha</label><input id="baston-mt-fec" type="date" value="'+new Date().toISOString().slice(0,10)+'"></div>'
+    +'<div class="field"><label>Causa</label>'+selHtml(CAUSAS,'','Seleccionar causa...','baston-mt-cau')+'</div>'
+    +'<div class="field full"><label>Observaciones</label><input id="baston-mt-obs" placeholder="Detalles..."></div>'
+    +'</div></div>'
+    +'<div class="modal-foot"><button class="btn btn-s" onclick="closeModal()">Cancelar</button>'
+    +'<button class="btn btn-p" onclick=\'aplicarBastonMortandad('+JSON.stringify(seleccionados.map(function(s){return s.animal.id;}))+')\'>Registrar muertes</button></div>');
+}
+function aplicarBastonMortandad(animalIds){
+  var fec=document.getElementById('baston-mt-fec').value;
+  if(!fec){toast('Ingrese la fecha');return}
+  var causa=gv('baston-mt-cau');
+  var obs=document.getElementById('baston-mt-obs').value.trim();
+  var count=0;
+  animalIds.forEach(function(id){
+    var anim=getAnimal(id);
+    if(!anim)return;
+    var nm=Object.assign({id:uid()},{
+      fecha:fec, animalId:id, caravana:anim.caravana, categoria:anim.categoria,
+      causa:causa, obs:obs||'Registrado vía lector de bastón'
+    });
+    state.muertes.push(nm);
+    saveItem('muertes', nm);
+    anim.estado='muerto';
+    saveItem('animales',anim);
+    count++;
+  });
+  save('muertes');closeModal();renderMuertes();
+  toast(count+' muerte(s) registrada(s)');
 }
 function delMuerte(id){
   confirm2('¿Eliminar este registro?',function(){
@@ -5585,6 +5809,15 @@ function descargarPlantillaCompras(){
   XLSX.utils.book_append_sheet(wb,ws,'Compras');
   XLSX.writeFile(wb,'plantilla_compras.xlsx');
 }
+function descargarPlantillaComprasBaston(caravanas){
+  var wb=XLSX.utils.book_new();
+  var filas=[['Caravana','Categoría','Raza','Campo','Feria/Origen','Precio','Peso','Fecha']];
+  caravanas.forEach(function(car){filas.push([formatCaravana(car),'','','','','','','']);});
+  var ws=XLSX.utils.aoa_to_sheet(filas);
+  ws['!cols']=[{wch:18},{wch:16},{wch:10},{wch:14},{wch:20},{wch:10},{wch:8},{wch:12}];
+  XLSX.utils.book_append_sheet(wb,ws,'Compras');
+  XLSX.writeFile(wb,'compras_baston_'+new Date().toISOString().slice(0,10)+'.xlsx');
+}
 function processComFile(file){
   if(!file)return;
   parseXLSX(file,function(err,rows){
@@ -5875,6 +6108,22 @@ function descargarPlantillaAnimales(){
   XLSX.utils.book_append_sheet(wb,ws,'Animales');
   XLSX.writeFile(wb,'plantilla_animales.xlsx');
 }
+// Variante para alta desde el lector de bastón: en vez de una sola fila de
+// ejemplo, genera una fila por cada caravana leída, con el resto de las
+// columnas vacías. Completar 50 animales en un formulario uno por uno sería
+// mucho más trabajo que completarlos en Excel, donde se puede pegar el
+// mismo valor (misma categoría, raza, campo) en muchas filas a la vez.
+function descargarPlantillaAltasBaston(caravanas){
+  var wb=XLSX.utils.book_new();
+  var filas=[['Nº Caravana','Fecha de Nacimiento (mm/aa)','Sexo (M/H)','Categoría','Raza','Campo','Marca','Peso (kg)','Observaciones']];
+  caravanas.forEach(function(car){
+    filas.push([formatCaravana(car),'','','','','','','','']);
+  });
+  var ws=XLSX.utils.aoa_to_sheet(filas);
+  ws['!cols']=[{wch:18},{wch:22},{wch:10},{wch:16},{wch:10},{wch:14},{wch:8},{wch:10},{wch:22}];
+  XLSX.utils.book_append_sheet(wb,ws,'Animales');
+  XLSX.writeFile(wb,'altas_baston_'+new Date().toISOString().slice(0,10)+'.xlsx');
+}
 
 function descargarPlantillaCrias(){
   var wb=XLSX.utils.book_new();
@@ -6082,7 +6331,7 @@ function renderManejo(){
     }).join('')
     :'<tr class="no-data"><td colspan="6">'+empty('⊞','Sin animales','Ajuste los filtros.')+'</td></tr>';
 
-  var html='<div class="panel"><div class="panel-hdr"><h3>Manejo del ganado — cambio de campo</h3><button class="btn btn-xls btn-sm" onclick="showImportManejoModal()">&#8679; Importar Excel</button></div>'
+  var html='<div class="panel"><div class="panel-hdr"><h3>Manejo del ganado — cambio de campo</h3><div class="btns"><button class="btn btn-s btn-sm" onclick="showLectorBaston({onConfirmar:onBastonManejo})">&#128220; Leer bastón</button><button class="btn btn-xls btn-sm" onclick="showImportManejoModal()">&#8679; Importar Excel</button></div></div>'
     +'<div class="panel-body">'
     +'<div class="alert alert-info">Seleccione los animales a mover y elija el campo destino. Puede seleccionar varios a la vez o usar "Seleccionar todos los filtrados".</div>'
     +'<div class="filters">'
@@ -6144,6 +6393,40 @@ function confirmarManejo(){
     save('animales');_mnjSelIds=[];renderManejo();
     toast(moved+' animales movidos al campo '+campoNom);
   },'Confirmar movimiento');
+}
+
+// Callback del lector de bastón para Manejo: recibe los animales
+// encontrados y seleccionados, pide el campo destino en un modal
+// intermedio, y aplica el mismo movimiento que confirmarManejo (histCampo +
+// reseteo de potrero al General del campo nuevo).
+function onBastonManejo(seleccionados){
+  if(!seleccionados.length){toast('No hay animales seleccionados');return;}
+  openModal('<div class="modal-hdr"><h3>Elegir campo destino</h3><button class="close-x" onclick="closeModal()">&#215;</button></div>'
+    +'<div class="modal-body">'
+    +'<div class="alert alert-info">Se van a mover <b>'+seleccionados.length+'</b> animal(es) leído(s) por el bastón.</div>'
+    +'<div class="field"><label>Campo destino</label>'+selHtml(camposOpts(),'','Seleccionar campo...','baston-mnj-campo')+'</div>'
+    +'</div>'
+    +'<div class="modal-foot"><button class="btn btn-s" onclick="closeModal()">Cancelar</button>'
+    +'<button class="btn btn-p" onclick=\'aplicarBastonManejo('+JSON.stringify(seleccionados.map(function(s){return s.animal.id;}))+')\'>Mover</button></div>');
+}
+function aplicarBastonManejo(animalIds){
+  var campoId=gv('baston-mnj-campo');
+  if(!campoId){toast('Seleccione un campo destino');return}
+  var campoNom=getCampo(campoId).nombre;
+  var potreroGeneralDestino=getPotreroGeneral(campoId);
+  var moved=0;
+  animalIds.forEach(function(id){
+    var a=getAnimal(id);
+    if(a){
+      if(!a.histCampo)a.histCampo=[];
+      a.histCampo.push({de:getCampo(a.campoId).nombre||'Sin campo',a:campoNom,fecha:fmtFecha(new Date())});
+      a.campoId=campoId;
+      a.potreroId=potreroGeneralDestino;
+      moved++;
+    }
+  });
+  save('animales');closeModal();renderManejo();
+  toast(moved+' animales movidos al campo '+campoNom);
 }
 
 var RENDERERS={
