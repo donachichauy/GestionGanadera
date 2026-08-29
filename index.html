@@ -4940,11 +4940,12 @@ function delCompra(id){
 
 // ── VENTAS ────────────────────────────────────────────────────────────────────
 var _vtaSearch='';
+function claveFeriaFecha(v){
+  return (v.feria||'Sin feria')+'|'+(v.fecha||'Sin fecha');
+}
 function renderVentas(){
   var hdr='<div class="panel-hdr"><h3>Ventas</h3><div class="btns"><button class="btn btn-p btn-sm" onclick="showEmbarqueModal()">&#128666; Embarcar a feria</button><button class="btn btn-s btn-sm" onclick="showLectorBaston({onConfirmar:onBastonVenta})">&#128220; Leer bastón</button><button class="btn btn-xls btn-sm" onclick="showImportVentasModal()">↑ Importar Excel</button><button class="btn btn-p btn-sm" onclick="newVenta()">+ Nueva venta</button></div></div>';
 
-  // Embarques con animales todavía en consignado — acceso directo a
-  // resolver cada uno, para no tener que buscarlos en ningún otro lado.
   var lotesPendientes = state.embarques.filter(function(e){return !e.resuelto;});
   var pendientesHtml = lotesPendientes.length
     ? '<div class="panel-body" style="border-bottom:1px solid var(--brdf)"><div style="font-weight:700;font-size:12px;color:var(--txt3);margin-bottom:8px">EMBARQUES PENDIENTES DE RESOLVER</div>'
@@ -4956,31 +4957,9 @@ function renderVentas(){
       }).join('')+'</div>'
     : '';
 
-  // Filtro por caravana: busca en las ventas y devuelve datos del animal
-  // + de la venta/lote, sin necesitar recorrer un listado plano largo.
   var filterHtml = '<div class="panel-body" style="padding-bottom:4px"><div class="filters">'
     +'<div class="field"><label>Buscar por caravana</label><input id="vta-search" value="'+_vtaSearch+'" inputmode="numeric" oninput="_vtaSearch=this.value;conFocoPreservado(renderVentas)" placeholder="Caravana..."></div>'
     +'</div><button class="btn btn-d btn-sm" onclick="exportarVentasPDF(window._vtaFiltradasParaExport,\'Reporte de Ventas\')" style="margin-top:6px">&#8681; Descargar PDF</button></div>';
-
-  var ventasFiltradas = state.ventas.filter(function(v){
-    if(!_vtaSearch) return true;
-    var a = getAnimal(v.animalId);
-    var car = v.caravana||(a?a.caravana:'');
-    return (car||'').toLowerCase().indexOf(_vtaSearch.toLowerCase())>-1;
-  });
-  window._vtaFiltradasParaExport = ventasFiltradas;
-
-  // Agrupar por lote: ventas que vinieron de un embarque resuelto
-  // (tienen codigoLote) van agrupadas bajo ese código; las que no
-  // (venta directa manual/Excel, sin pasar por feria) quedan sueltas.
-  var porLote = {};
-  var sueltas = [];
-  ventasFiltradas.forEach(function(v){
-    if(v.codigoLote){
-      if(!porLote[v.codigoLote]) porLote[v.codigoLote]=[];
-      porLote[v.codigoLote].push(v);
-    } else sueltas.push(v);
-  });
 
   var filaVenta = function(v){
     var a = getAnimal(v.animalId);
@@ -4989,67 +4968,127 @@ function renderVentas(){
   };
 
   var contenidoHtml;
-  if(isMobile()){
-    var gruposHtml = Object.keys(porLote).map(function(codigo){
-      var ventasDelLote = porLote[codigo];
-      var muestra = ventasDelLote[0];
-      var cardsInternas = ventasDelLote.map(function(v){
+  if(_vtaSearch){
+    // Con búsqueda activa: resultados directos, sin pasar por ningún
+    // grupo — es exactamente lo que se pidió, no hace falta "entrar" a
+    // una venta ni a un grupo de feria para encontrar una caravana.
+    var encontradas = state.ventas.filter(function(v){
+      var d = filaVenta(v);
+      return (d.car||'').toLowerCase().indexOf(_vtaSearch.toLowerCase())>-1;
+    });
+    window._vtaFiltradasParaExport = encontradas;
+    if(isMobile()){
+      contenidoHtml = encontradas.length
+        ? '<div class="card-list">'+encontradas.map(function(v){
+            var d = filaVenta(v);
+            return '<div class="card-row">'
+              +'<div class="cr-head"><span class="cr-mono">'+(d.car?formatCaravana(d.car):'—')+'</span>'+catBadge(v.categoria||(d.a?d.a.categoria:'')||'—')+'</div>'
+              +'<div class="cr-meta">'+(v.fecha||'—')+(v.precio?' · $'+parseFloat(v.precio).toLocaleString():'')+(v.peso?' · '+v.peso+' kg':'')+'</div>'
+              +'<div class="cr-meta">'+(v.feria||'Sin feria')+(v.comprador?' · '+v.comprador:'')+'</div>'
+              +'<div class="cr-btns"><button class="btn btn-s" onclick="editVenta(\''+v.id+'\')">Editar</button><button class="btn btn-d" onclick="delVenta(\''+v.id+'\')">✕</button></div></div>';
+          }).join('')+'</div>'
+        : empty('⊠','Sin resultados','Pruebe con otra caravana.');
+    } else {
+      var filas = encontradas.map(function(v){
         var d = filaVenta(v);
-        return '<div class="card-row" style="padding-left:24px">'
-          +'<div class="cr-head"><span class="cr-mono">'+(d.car?formatCaravana(d.car):'—')+'</span>'+catBadge(v.categoria||(d.a?d.a.categoria:'')||'—')+'</div>'
-          +'<div class="cr-meta">'+(v.precio?'$'+parseFloat(v.precio).toLocaleString():'—')+(v.comprador?' · '+v.comprador:'')+'</div>'
-          +'<div class="cr-btns"><button class="btn btn-s" onclick="editVenta(\''+v.id+'\')">Editar</button><button class="btn btn-d" onclick="delVenta(\''+v.id+'\')">✕</button></div></div>';
-      }).join('');
-      return '<div class="panel" style="margin-top:10px"><div class="panel-hdr"><h3 style="font-size:14px">'+codigo+' — '+(muestra.feria||'—')+' · '+(muestra.fecha||'—')+' <span class="badge bg">'+ventasDelLote.length+'</span></h3></div>'+cardsInternas+'</div>';
-    }).join('');
-    var sueltasHtml = sueltas.length
-      ? '<div class="card-list">'+sueltas.map(function(v){
-          var d = filaVenta(v);
-          return '<div class="card-row">'
-            +'<div class="cr-head"><span class="cr-mono">'+(d.car?formatCaravana(d.car):'—')+'</span>'+catBadge(v.categoria||(d.a?d.a.categoria:'')||'—')+'</div>'
-            +'<div class="cr-meta">'+(v.fecha||'—')+(v.precio?' · $'+parseFloat(v.precio).toLocaleString():'')+(v.peso?' · '+v.peso+' kg':'')+'</div>'
-            +(v.comprador||v.feria?'<div class="cr-meta">'+(v.comprador||'—')+(v.feria?' · '+v.feria:'')+'</div>':'')
-            +'<div class="cr-btns"><button class="btn btn-s" onclick="editVenta(\''+v.id+'\')">Editar</button><button class="btn btn-d" onclick="delVenta(\''+v.id+'\')">✕</button></div></div>';
-        }).join('')+'</div>'
-      : (Object.keys(porLote).length?'':empty('⊠',_vtaSearch?'Sin resultados':'Sin ventas registradas',_vtaSearch?'Pruebe con otra caravana.':'Registre una venta.'));
-    contenidoHtml = gruposHtml+sueltasHtml;
-  } else {
-    var filasLotes = Object.keys(porLote).map(function(codigo){
-      var ventasDelLote = porLote[codigo];
-      var muestra = ventasDelLote[0];
-      var subfilas = ventasDelLote.map(function(v){
-        var d = filaVenta(v);
-        return '<tr style="background:var(--g50)"><td class="mono" style="padding-left:28px">'+(d.car?formatCaravana(d.car):'—')+'</td>'
+        return '<tr>'
+          +'<td class="mono">'+(v.fecha||'—')+'</td>'
+          +'<td class="mono" style="font-weight:700">'+(d.car?formatCaravana(d.car):'—')+'</td>'
           +'<td>'+catBadge(v.categoria||(d.a?d.a.categoria:'')||'—')+'</td>'
           +'<td style="text-align:right">'+(v.precio?'$'+parseFloat(v.precio).toLocaleString():'—')+'</td>'
-          +'<td>'+(v.peso?v.peso+' kg':'—')+'</td><td>'+(v.comprador||'—')+'</td><td></td>'
+          +'<td>'+(v.peso?v.peso+' kg':'—')+'</td>'
+          +'<td>'+(v.comprador||'—')+'</td>'
+          +'<td>'+(v.feria||'—')+'</td>'
           +'<td><div class="btns"><button class="btn btn-s btn-sm" onclick="editVenta(\''+v.id+'\')">Editar</button><button class="btn btn-d btn-sm" onclick="delVenta(\''+v.id+'\')">Elim.</button></div></td></tr>';
       }).join('');
-      return '<tr class="total-row"><td colspan="7" style="font-weight:700">'+codigo+' — '+(muestra.feria||'—')+' · '+(muestra.fecha||'—')+' ('+ventasDelLote.length+' animal(es))</td></tr>'+subfilas;
-    }).join('');
-    var filasSueltas = sueltas.map(function(v){
+      contenidoHtml = '<div class="tbl-wrap"><table><thead><tr>'
+        +'<th>Fecha</th><th>Caravana</th><th>Categoría</th><th>Precio ($)</th>'
+        +'<th>Peso</th><th>Comprador</th><th>Feria</th><th></th>'
+        +'</tr></thead><tbody>'+(filas||'<tr class="no-data"><td colspan="8">'+empty('⊠','Sin resultados','Pruebe con otra caravana.')+'</td></tr>')+'</tbody></table></div>';
+    }
+  } else {
+    // Sin búsqueda: resumen agrupado por feria+fecha, sin mostrar el
+    // detalle de cada animal — se entra al grupo para verlo.
+    window._vtaFiltradasParaExport = state.ventas;
+    var porFeriaFecha = {};
+    state.ventas.forEach(function(v){
+      var clave = claveFeriaFecha(v);
+      if(!porFeriaFecha[clave]) porFeriaFecha[clave] = [];
+      porFeriaFecha[clave].push(v);
+    });
+    var claves = Object.keys(porFeriaFecha).sort(function(a,b){
+      var fa = porFeriaFecha[a][0].fecha||'', fb = porFeriaFecha[b][0].fecha||'';
+      return fb.localeCompare(fa); // más reciente primero
+    });
+    if(!claves.length){
+      contenidoHtml = empty('⊠','Sin ventas registradas','Registre una venta o embarque a feria.');
+    } else if(isMobile()){
+      contenidoHtml = '<div class="card-list">'+claves.map(function(clave){
+        var grupo = porFeriaFecha[clave];
+        var m = grupo[0];
+        var totalPrecio = grupo.reduce(function(s,v){return s+(parseFloat(v.precio)||0);},0);
+        return '<div class="card-row" onclick="renderVentasFeria(\''+encodeURIComponent(clave)+'\')" style="cursor:pointer">'
+          +'<div class="cr-head"><span class="cr-mono">'+(m.feria||'Sin feria')+'</span><span class="badge bg">'+grupo.length+'</span></div>'
+          +'<div class="cr-meta">'+(m.fecha||'—')+(totalPrecio?' · $'+totalPrecio.toLocaleString()+' total':'')+'</div>'
+          +'</div>';
+      }).join('')+'</div>';
+    } else {
+      var filasResumen = claves.map(function(clave){
+        var grupo = porFeriaFecha[clave];
+        var m = grupo[0];
+        var totalPrecio = grupo.reduce(function(s,v){return s+(parseFloat(v.precio)||0);},0);
+        return '<tr style="cursor:pointer" onclick="renderVentasFeria(\''+encodeURIComponent(clave)+'\')">'
+          +'<td style="font-weight:700">'+(m.feria||'Sin feria')+'</td>'
+          +'<td class="mono">'+(m.fecha||'—')+'</td>'
+          +'<td><span class="badge bg">'+grupo.length+' animal(es)</span></td>'
+          +'<td style="text-align:right">'+(totalPrecio?'$'+totalPrecio.toLocaleString():'—')+'</td>'
+          +'<td><button class="btn btn-s btn-sm" onclick="event.stopPropagation();renderVentasFeria(\''+encodeURIComponent(clave)+'\')">Ver animales →</button></td></tr>';
+      }).join('');
+      contenidoHtml = '<div class="tbl-wrap"><table><thead><tr>'
+        +'<th>Feria / Local</th><th>Fecha</th><th>Animales</th><th>Total ($)</th><th></th>'
+        +'</tr></thead><tbody>'+filasResumen+'</tbody></table></div>';
+    }
+  }
+
+  document.getElementById('content').innerHTML = '<div class="panel">'+hdr+pendientesHtml+filterHtml+contenidoHtml+'</div>';
+}
+// Pantalla de detalle: listado completo de animales de una feria+fecha
+// específica, con sus datos y botones de editar/eliminar — a la que se
+// llega tocando un grupo del resumen.
+function renderVentasFeria(claveEncoded){
+  var clave = decodeURIComponent(claveEncoded);
+  var grupo = state.ventas.filter(function(v){return claveFeriaFecha(v)===clave;});
+  if(!grupo.length){toast('Sin ventas para este grupo');renderVentas();return;}
+  var m = grupo[0];
+  var filaVenta = function(v){
+    var a = getAnimal(v.animalId);
+    var car = v.caravana||(a?a.caravana:'');
+    return {v:v, a:a, car:car};
+  };
+  var hdr = '<div class="panel-hdr"><h3>'+(m.feria||'Sin feria')+' — '+(m.fecha||'—')+' <span class="badge bg" style="margin-left:6px">'+grupo.length+' animal(es)</span></h3>'
+    +'<button class="btn btn-s btn-sm" onclick="renderVentas()">← Volver</button></div>';
+  var contenido;
+  if(isMobile()){
+    contenido = '<div class="card-list">'+grupo.map(function(v){
       var d = filaVenta(v);
-      return '<tr>'
-        +'<td class="mono">'+(v.fecha||'—')+'</td>'
-        +'<td class="mono" style="font-weight:700">'+(d.car?formatCaravana(d.car):'—')+'</td>'
+      return '<div class="card-row">'
+        +'<div class="cr-head"><span class="cr-mono">'+(d.car?formatCaravana(d.car):'—')+'</span>'+catBadge(v.categoria||(d.a?d.a.categoria:'')||'—')+'</div>'
+        +'<div class="cr-meta">'+(v.precio?'$'+parseFloat(v.precio).toLocaleString():'—')+(v.comprador?' · '+v.comprador:'')+(v.peso?' · '+v.peso+' kg':'')+'</div>'
+        +'<div class="cr-btns"><button class="btn btn-s" onclick="editVenta(\''+v.id+'\')">Editar</button><button class="btn btn-d" onclick="delVenta(\''+v.id+'\')">✕</button></div></div>';
+    }).join('')+'</div>';
+  } else {
+    var filas = grupo.map(function(v){
+      var d = filaVenta(v);
+      return '<tr><td class="mono" style="font-weight:700">'+(d.car?formatCaravana(d.car):'—')+'</td>'
         +'<td>'+catBadge(v.categoria||(d.a?d.a.categoria:'')||'—')+'</td>'
         +'<td style="text-align:right">'+(v.precio?'$'+parseFloat(v.precio).toLocaleString():'—')+'</td>'
         +'<td>'+(v.peso?v.peso+' kg':'—')+'</td>'
         +'<td>'+(v.comprador||'—')+'</td>'
-        +'<td>'+(v.feria||'—')+'</td>'
-        +'<td><div class="btns">'
-          +'<button class="btn btn-s btn-sm" onclick="editVenta(\''+v.id+'\')">Editar</button>'
-          +'<button class="btn btn-d btn-sm" onclick="delVenta(\''+v.id+'\')">Elim.</button>'
-        +'</div></td></tr>';
+        +'<td><div class="btns"><button class="btn btn-s btn-sm" onclick="editVenta(\''+v.id+'\')">Editar</button><button class="btn btn-d btn-sm" onclick="delVenta(\''+v.id+'\')">Elim.</button></div></td></tr>';
     }).join('');
-    var todasLasFilas = filasLotes+filasSueltas;
-    contenidoHtml = '<div class="tbl-wrap"><table><thead><tr>'
-      +'<th>Fecha</th><th>Caravana</th><th>Categoría</th><th>Precio ($)</th>'
-      +'<th>Peso</th><th>Comprador</th><th>Feria</th><th></th>'
-      +'</tr></thead><tbody>'+(todasLasFilas||'<tr class="no-data"><td colspan="8">'+empty('⊠',_vtaSearch?'Sin resultados':'Sin ventas registradas',_vtaSearch?'Pruebe con otra caravana.':'Registre una venta.')+'</td></tr>')+'</tbody></table></div>';
+    contenido = '<div class="tbl-wrap"><table><thead><tr><th>Caravana</th><th>Categoría</th><th>Precio ($)</th><th>Peso</th><th>Comprador</th><th></th></tr></thead><tbody>'+filas+'</tbody></table></div>';
   }
-
-  document.getElementById('content').innerHTML = '<div class="panel">'+hdr+pendientesHtml+filterHtml+contenidoHtml+'</div>';
+  document.getElementById('content').innerHTML = '<div class="panel">'+hdr+contenido+'</div>';
 }
 
 // Active animals for venta selector
