@@ -5060,17 +5060,31 @@ function _activosOpts(){
 
 function ventaModal(v){
   v = v||{};
-  var animalOpts = selHtml(_activosOpts(), v.animalId||'','Seleccionar animal...','vt-ani');
+  // Si la venta viene de un embarque resuelto (tiene codigoLote), el
+  // animal ya no está "activo" — pasó a vendido al resolver el lote — así
+  // que el selector de animales activos nunca lo iba a encontrar, dejando
+  // el campo vacío y confuso aunque el vínculo real sí existiera en el
+  // registro. Para este caso la caravana se muestra fija, no editable.
+  var esDeEmbarque = !!v.codigoLote;
+  var campoAnimal;
+  if(esDeEmbarque){
+    var a = getAnimal(v.animalId);
+    campoAnimal = '<div class="field"><label>Animal (de embarque '+v.codigoLote+')</label>'
+      +'<input value="'+(v.caravana?formatCaravana(v.caravana):(a?formatCaravana(a.caravana):'—'))+' — '+(v.categoria||(a?a.categoria:'')||'')+'" disabled style="background:var(--g50)"></div>';
+  } else {
+    campoAnimal = '<div class="field"><label>Animal</label>'+selHtml(_activosOpts(), v.animalId||'','Seleccionar animal...','vt-ani')+'</div>';
+  }
   return '<div class="modal-hdr"><h3>'+(v.id?'Editar':'Nueva')+' venta</h3>'
     +'<button class="close-x" onclick="closeModal()">&#215;</button></div>'
     +'<div class="modal-body">'+(v.id?'<input type="hidden" id="eid" value="'+v.id+'">':'')
+    +(esDeEmbarque?'<input type="hidden" id="vt-ani-fijo" value="'+v.animalId+'">':'')
     +'<div class="fgrid">'
     +'<div class="field"><label>Fecha</label><input id="vt-fec" type="date" value="'+(v.fecha||'')+'"></div>'
-    +'<div class="field"><label>Animal</label>'+animalOpts+'</div>'
+    +campoAnimal
     +'<div class="field"><label>Precio ($)</label><input id="vt-pre" type="number" inputmode="decimal" value="'+(v.precio||'')+'"></div>'
     +'<div class="field"><label>Peso (kg)</label><input id="vt-pes" type="number" inputmode="decimal" value="'+(v.peso||'')+'"></div>'
     +'<div class="field"><label>Comprador</label><input id="vt-com" value="'+(v.comprador||'')+'" placeholder="Nombre o empresa"></div>'
-    +'<div class="field"><label>Feria / Local</label><input id="vt-fer" value="'+(v.feria||'')+'" placeholder="Ej: Feria de Durazno"></div>'
+    +'<div class="field"><label>Feria / Local</label><input id="vt-fer" value="'+(v.feria||'')+'" placeholder="Ej: Feria de Durazno"'+(esDeEmbarque?' disabled':'')+'></div>'
     +'<div class="field"><label>Observaciones</label><input id="vt-obs" value="'+(v.obs||'')+'"></div>'
     +'</div></div>'
     +'<div class="modal-foot">'
@@ -5083,7 +5097,8 @@ function newVenta(){ openModal(ventaModal()); }
 function editVenta(id){ openModal(ventaModal(state.ventas.find(function(v){return v.id===id;}))); }
 function saveVenta(){
   var fec = document.getElementById('vt-fec').value;
-  var aid = gv('vt-ani');
+  var aniFijo = document.getElementById('vt-ani-fijo');
+  var aid = aniFijo ? aniFijo.value : gv('vt-ani');
   if(!fec){ toast('Ingrese la fecha'); return; }
   var anim = aid ? getAnimal(aid) : null;
   var obj = {
