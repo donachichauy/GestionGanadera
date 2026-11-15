@@ -2177,8 +2177,8 @@ function parseXLSX(file,cb){
 
 // ── NAV ──────────────────────────────────────────────────────────────────────
 // Registro de versión de la aplicación — actualizar manualmente en cada release
-var APP_VERSION = '1.2.0';
-var APP_BUILD_DATE = '2026-08-04'; // se actualiza automáticamente cuando Claude modifica el archivo
+var APP_VERSION = '1.3.0';
+var APP_BUILD_DATE = '2026-11-15'; // se actualiza automáticamente cuando Claude modifica el archivo
 
 var PAGES=[
   {id:'dashboard',  lbl:'Panel General',    ico:'⊞', sec:'Principal'},
@@ -2191,6 +2191,8 @@ var PAGES=[
   {id:'pariciones', lbl:'Resultado Entore',  ico:'♥',  sec:'Hacienda', grp:'Reproducción'},
   {id:'crias',      lbl:'Cría / Nacimientos',ico:'◌', sec:'Hacienda', grp:'Reproducción'},
   {id:'destetes',   lbl:'Destete',          ico:'⊘',  sec:'Hacienda', grp:'Reproducción'},
+  {id:'cc',         lbl:'Condición Corporal',ico:'◐', sec:'Hacienda', grp:'Reproducción'},
+  {id:'eficiencia', lbl:'Eficiencia de Cría',ico:'◉', sec:'Hacienda', grp:'Reproducción'},
   {id:'vacunas',    lbl:'Vacunaciones',     ico:'⊛',  sec:'Hacienda', grp:'Sanidad'},
   {id:'muertes',    lbl:'Mortandad',        ico:'☠',  sec:'Hacienda', grp:'Sanidad'},
   {id:'compras',    lbl:'Compras en Feria', ico:'⊟',  sec:'Hacienda', grp:'Movimientos'},
@@ -2209,7 +2211,7 @@ var PAGE_SUB={
   dashboard:'Resumen del establecimiento',existencias:'Inventario por categoría',
   empresa:'Datos registrales',campos:'Áreas de manejo',mejoras:'Trabajos e inversiones',
   animales:'Registro del rodeo completo',entores:'Ciclos reproductivos',
-  crias:'Nacimientos y seguimiento',destetes:'Destete y cambio de categoría',
+  crias:'Nacimientos y seguimiento',destetes:'Destete: tipo, peso y edad',cc:'CC por vaca y destete recomendado',eficiencia:'Preñez, parición y destete por entore',
   vacunas:'Sanidad animal por lotes',compras:'Ingresos por feria',
   ventas:'Registro de ventas',muertes:'Registro de mortandad',caravanas:'Historial de caravanas'
 };
@@ -3092,6 +3094,7 @@ function verAnimal(id){
     +(hist?'<hr class="divider"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--txt3);margin-bottom:6px">Cambios de categoría</div>'+hist:'')
     +(histCampoHtml?'<hr class="divider"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--txt3);margin-bottom:6px">Historial de campos</div>'+histCampoHtml:'')
     +(histEntoreHtml?'<hr class="divider"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--txt3);margin-bottom:6px">Historial de entores</div>'+histEntoreHtml:'')
+    +histCCDesteteHtml(a)
     +'</div>'
     +'<div class="modal-foot">'
     +'<button class="btn btn-s" onclick="closeModal()">Cerrar</button>'
@@ -4090,34 +4093,419 @@ function doImportCrias(){
 }
 
 // ── DESTETE ──────────────────────────────────────────────────────────────────
+// ── CRÍA Y DESTETE: parámetros y utilidades ──────────────────────────────────
+// Fuente: INIA (Fichas 17 y 18, destete precoz y temporario) y Plan Agropecuario.
+// Escala de condición corporal (CC): INIA 1–8.
+var DEST_EDAD_MIN = 60;                                  // días mínimos para precoz/temporario
+var DEST_PESO_MIN = {convencional:0, temporario:60, precoz:70}; // kg mínimos del ternero
+var DEST_EDAD_CONV = 150;                                // referencia práctica para convencional (ajustable)
+var TIPOS_DESTETE = {convencional:'Convencional', temporario:'Temporario (tablilla)', precoz:'Precoz'};
+var _ccPend = {};      // CC tipeadas aún sin guardar: {animalId: valor}
+var _ccSearch = '';
+
+function fechaNacAnimal(a){
+  if(!a) return null;
+  if(a.criaId){
+    var c = state.crias.find(function(x){return x.id===a.criaId});
+    if(c && c.fechaNac) return {f:c.fechaNac, aprox:false};
+  }
+  var p = String(a.anioNac||'').split('-');
+  if(p.length>=2 && p[0].length===4 && p[1]) return {f:p[0]+'-'+p[1]+'-15', aprox:true};
+  return null;
+}
+function diasEntre(f1,f2){
+  var d1 = new Date(f1+'T12:00:00'), d2 = new Date(f2+'T12:00:00');
+  return Math.round((d2-d1)/86400000);
+}
+function sumDias(f,n){
+  var d = new Date(f+'T12:00:00'); d.setDate(d.getDate()+n); return fmtFecha(d);
+}
+function edadDiasAnimal(a,fRef){
+  var n = fechaNacAnimal(a); if(!n) return null;
+  return {dias:diasEntre(n.f, fRef||fmtFecha(new Date())), aprox:n.aprox};
+}
+function ccActual(a){
+  var h = (a && a.histCC) || [];
+  if(!h.length) return null;
+  return h.slice().sort(function(x,y){return (y.fecha||'').localeCompare(x.fecha||'')})[0];
+}
+// Regla INIA: CC>=4 convencional · 3,5–4 temporario · <3,5 precoz
+function recomDestete(cc){
+  if(cc===null || cc===undefined || cc==='') return {tipo:'', txt:'Sin CC', css:'bgr'};
+  cc = parseFloat(cc);
+  if(cc>=4) return {tipo:'convencional', txt:'Convencional', css:'bg'};
+  if(cc>=3.5) return {tipo:'temporario', txt:'Temporario', css:'bt'};
+  return {tipo:'precoz', txt:'Precoz', css:'br'};
+}
+function nEntoresVaca(a){
+  return state.entores.filter(function(e){return (e.vacasIds||[]).indexOf(a.id)>-1}).length;
+}
+function lblEntoreVaca(a){
+  var n = nEntoresVaca(a);
+  if(n===0) return '1er entore';
+  if(n===1) return '2º entore';
+  return (n+1)+'º entore';
+}
+
+// ── DESTETE ──────────────────────────────────────────────────────────────────
 function renderDestetes(){
-  var terneros=activosByCat(['Ternero/a']);
-  var novillosMenos=activosByCat(['Novillo -1 Año']);
-  var html='<div class="panel"><div class="panel-hdr"><h3>Destete</h3></div><div class="panel-body">'
-    +'<div class="alert alert-info"><b>Proceso de destete:</b> Seleccione los terneros a destetar. Al confirmar pasan a categoría <b>Novillo -1 Año</b>. En noviembre se promoverán automáticamente a <b>Novillo Sobre Año</b>.</div>'
-    +'<div style="display:flex;gap:10px;margin-bottom:16px">'
-    +'<div class="stat-card" style="flex:1"><div class="lbl">Terneros activos</div><div class="val">'+terneros.length+'</div></div>'
-    +'<div class="stat-card" style="flex:1"><div class="lbl">Novillos -1 Año</div><div class="val">'+novillosMenos.length+'</div></div>'
+  var terneros = activosByCat(['Ternero/a']);
+  var novillosMenos = activosByCat(['Novillo -1 Año']);
+  var hoy = fmtFecha(new Date());
+  var nSin=0, nMenos60=0, nApto=0, nConv=0;
+  var edades = {};
+  terneros.forEach(function(a){
+    var e = edadDiasAnimal(a,hoy); edades[a.id] = e;
+    if(!e) nSin++;
+    else if(e.dias<DEST_EDAD_MIN) nMenos60++;
+    else if(e.dias<DEST_EDAD_CONV) nApto++;
+    else nConv++;
+  });
+  var html = '<div class="panel"><div class="panel-hdr"><h3>Destete</h3></div><div class="panel-body">'
+    +'<div class="alert alert-info"><b>Proceso de destete:</b> seleccione los terneros, indique tipo y peso. Al confirmar pasan a <b>Novillo -1 Año</b> y queda registrado el tipo, el peso y la edad al destete.</div>'
+    +'<div style="display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap">'
+    +'<div class="stat-card" style="flex:1;min-width:120px"><div class="lbl">Terneros activos</div><div class="val">'+terneros.length+'</div></div>'
+    +'<div class="stat-card" style="flex:1;min-width:120px"><div class="lbl">Novillos -1 Año</div><div class="val">'+novillosMenos.length+'</div></div>'
+    +'</div>'
+    +'<div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--txt3);margin-bottom:6px">Aptitud por edad (hoy)</div>'
+    +'<div style="display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap">'
+    +'<div class="stat-card" style="flex:1;min-width:100px"><div class="lbl">&lt; '+DEST_EDAD_MIN+' d</div><div class="val">'+nMenos60+'</div></div>'
+    +'<div class="stat-card" style="flex:1;min-width:100px"><div class="lbl">'+DEST_EDAD_MIN+'–'+(DEST_EDAD_CONV-1)+' d (precoz / temp.)</div><div class="val">'+nApto+'</div></div>'
+    +'<div class="stat-card" style="flex:1;min-width:100px"><div class="lbl">&ge; '+DEST_EDAD_CONV+' d (convencional)</div><div class="val">'+nConv+'</div></div>'
+    +(nSin?'<div class="stat-card" style="flex:1;min-width:100px"><div class="lbl">Sin fecha nac.</div><div class="val">'+nSin+'</div></div>':'')
     +'</div>';
   if(terneros.length){
-    html+='<div style="margin-bottom:8px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--txt3)">Seleccione terneros a destetar — <span id="dest-cnt" style="font-weight:400">0 sel.</span></div>'
+    html += '<div style="margin-bottom:8px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--txt3)">Seleccione terneros a destetar — <span id="dest-cnt" style="font-weight:400">0 sel.</span></div>'
       +'<div class="chip-bar"><button class="btn btn-s btn-sm" onclick="chipAll(\'dest-chips\',\'dest-cnt\')">Todos</button><button class="btn btn-s btn-sm" onclick="chipNone(\'dest-chips\',\'dest-cnt\')">Ninguno</button>'
+      +'<button class="btn btn-s btn-sm" onclick="selTernerosPorEdad('+DEST_EDAD_MIN+')">&ge; '+DEST_EDAD_MIN+' d</button>'
+      +'<button class="btn btn-s btn-sm" onclick="selTernerosPorEdad('+DEST_EDAD_CONV+')">&ge; '+DEST_EDAD_CONV+' d</button>'
       +'<button class="btn btn-xls btn-sm" onclick="showDesteteLoteModal()">&#8679; Cargar lote Excel</button></div>'
-      +'<div class="chip-grid" id="dest-chips" style="max-height:200px;margin-bottom:14px">'+terneros.map(function(a){return'<span class="chip" data-id="'+a.id+'" title="'+(a.caravana?formatCaravana(a.caravana):'Sin car.')+' | '+(getCampo(a.campoId).nombre||'sin campo')+'" onclick="toggleChip(this,\'dest-chips\',\'dest-cnt\')">'+(a.caravana?formatCaravana(a.caravana):'<i>Sin car.</i>')+'</span>'}).join('')+'</div>'
-      +'<div class="btns"><button class="btn btn-p" onclick="confirmarDestete()">&#10003; Confirmar destete</button>'
-      +'<button class="btn btn-warn" onclick="promocionNoviembre()">&#8679; Promover Nov: Novillo -1 → Sobre Año</button></div>';
+      +'<div class="chip-grid" id="dest-chips" style="max-height:200px;margin-bottom:14px">'
+      +terneros.map(function(a){
+        var e = edades[a.id];
+        var ed = e ? e.dias : -1;
+        return '<span class="chip" data-id="'+a.id+'" data-ed="'+ed+'" title="'+(a.caravana?formatCaravana(a.caravana):'Sin car.')+' | '+(e?e.dias+' días'+(e.aprox?' (aprox.)':''):'sin fecha nac.')+' | '+(getCampo(a.campoId).nombre||'sin campo')+'" onclick="toggleChip(this,\'dest-chips\',\'dest-cnt\')">'+(a.caravana?formatCaravana(a.caravana):'<i>Sin car.</i>')+'</span>';
+      }).join('')+'</div>'
+      +'<div class="btns"><button class="btn btn-p" onclick="confirmarDestete()">&#10003; Continuar con el destete</button>'
+      +'<button class="btn btn-warn" onclick="promocionNoviembre()">&#8679; Promover Nov: Novillo -1 → Sobre Año</button></div>'
+      +'<div style="font-size:11px;color:var(--txt3);margin-top:8px">La edad usa la fecha de nacimiento de la cría; si el animal solo tiene mes y año, se estima al día 15 (aprox.).</div>';
   } else {
-    html+=empty('⊘','Sin terneros activos','Registre terneros o crias antes de realizar el destete.');
+    html += empty('⊘','Sin terneros activos','Registre terneros o crías antes de realizar el destete.');
   }
-  html+='</div></div>';
-  // Historial de destetes
+  html += '</div></div>';
   if(state.destetes.length){
-    html+='<div class="panel"><div class="panel-hdr"><h3>Historial de destetes</h3></div><div class="tbl-wrap"><table><thead><tr><th>Fecha</th><th>Animales</th><th>Observaciones</th></tr></thead><tbody>'
-      +state.destetes.map(function(d){return'<tr><td class="mono">'+d.fecha+'</td><td><span class="badge bt">'+d.cantidad+' novillos</span></td><td style="color:var(--txt3)">'+(d.obs||'—')+'</td></tr>'}).join('')
-      +'</tbody></table></div></div>';
+    var ordenados = state.destetes.slice().sort(function(a,b){return (b.fecha||'').localeCompare(a.fecha||'')});
+    var filaDat = function(d){
+      var pesos = Object.keys(d.pesos||{}).map(function(k){return d.pesos[k]}).filter(function(x){return x>0});
+      var pp = pesos.length ? (pesos.reduce(function(s,x){return s+x},0)/pesos.length) : null;
+      var eds = (d.animalesIds||[]).map(function(id){var a=getAnimal(id);var h=a&&(a.histDestete||[]).filter(function(x){return x.fecha===d.fecha})[0];return h&&h.edadDias!=null?h.edadDias:null}).filter(function(x){return x!==null});
+      var pe = eds.length ? Math.round(eds.reduce(function(s,x){return s+x},0)/eds.length) : null;
+      return {d:d, pp:pp, pe:pe, n:pesos.length};
+    };
+    var filas = ordenados.map(filaDat);
+    if(isMobile()){
+      html += '<div class="panel"><div class="panel-hdr"><h3>Historial de destetes</h3></div><div class="card-list">'
+        +filas.map(function(r){
+          return '<div class="card-row"><div class="cr-head"><span class="cr-mono">'+r.d.fecha+'</span><span class="badge bt">'+r.d.cantidad+' terneros</span></div>'
+            +'<div class="cr-meta">'+(TIPOS_DESTETE[r.d.tipo]||'Sin tipo')+'</div>'
+            +'<div class="cr-meta">'+(r.pp!==null?'Peso prom. '+r.pp.toFixed(1)+' kg ('+r.n+' pesados)':'Sin pesos')+(r.pe!==null?' · '+r.pe+' d':'')+'</div>'
+            +(r.d.obs?'<div class="cr-meta" style="color:var(--txt3)">'+r.d.obs+'</div>':'')+'</div>';
+        }).join('')+'</div></div>';
+    } else {
+      html += '<div class="panel"><div class="panel-hdr"><h3>Historial de destetes</h3></div><div class="tbl-wrap"><table><thead><tr><th>Fecha</th><th>Tipo</th><th>Terneros</th><th>Peso prom. (kg)</th><th>Edad prom. (d)</th><th>Observaciones</th></tr></thead><tbody>'
+        +filas.map(function(r){
+          return '<tr><td class="mono">'+r.d.fecha+'</td><td>'+(TIPOS_DESTETE[r.d.tipo]||'—')+'</td><td><span class="badge bt">'+r.d.cantidad+'</span></td>'
+            +'<td>'+(r.pp!==null?r.pp.toFixed(1)+' <span style="color:var(--txt3);font-size:11px">('+r.n+' pesados)</span>':'—')+'</td>'
+            +'<td>'+(r.pe!==null?r.pe:'—')+'</td><td style="color:var(--txt3)">'+(r.d.obs||'—')+'</td></tr>';
+        }).join('')+'</tbody></table></div></div>';
+    }
   }
-  document.getElementById('content').innerHTML=html;
+  document.getElementById('content').innerHTML = html;
 }
+function selTernerosPorEdad(min){
+  var n = 0;
+  document.querySelectorAll('#dest-chips .chip').forEach(function(c){
+    var ed = parseInt(c.dataset.ed,10);
+    var on = ed>=min;
+    c.classList.toggle('on', on);
+    if(on) n++;
+  });
+  var dc = document.getElementById('dest-cnt'); if(dc) dc.textContent = n+' sel.';
+}
+function confirmarDestete(){
+  var sel = [].slice.call(document.querySelectorAll('#dest-chips .chip.on')).map(function(c){return c.dataset.id});
+  if(!sel.length){toast('Seleccione al menos un ternero');return}
+  window._destSel = sel;
+  var hoy = fmtFecha(new Date());
+  var filas = sel.map(function(id){
+    var a = getAnimal(id); if(!a) return '';
+    var e = edadDiasAnimal(a,hoy);
+    return '<tr><td class="mono">'+(a.caravana?formatCaravana(a.caravana):'Sin car.')+'</td>'
+      +'<td id="dp-ed-'+id+'">'+(e?e.dias+(e.aprox?'*':''):'—')+'</td>'
+      +'<td><input type="number" inputmode="decimal" step="0.5" class="dp-peso" data-id="'+id+'" oninput="dpValidar()" style="width:84px"></td></tr>';
+  }).join('');
+  openModal('<div class="modal-hdr"><h3>Destete de '+sel.length+' ternero(s)</h3><button class="close-x" onclick="closeModal()">&#215;</button></div>'
+    +'<div class="modal-body">'
+    +'<div class="fgrid">'
+    +'<div class="field"><label>Fecha de destete</label><input id="dp-fecha" type="date" value="'+hoy+'" onchange="dpActualizarEdades();dpValidar()"></div>'
+    +'<div class="field"><label>Tipo de destete</label><select id="dp-tipo" onchange="dpValidar()">'
+      +'<option value="convencional">Convencional</option><option value="temporario">Temporario (tablilla nasal)</option><option value="precoz">Precoz</option></select></div>'
+    +'<div class="field"><label>Peso promedio (kg) — completa los vacíos</label><div style="display:flex;gap:6px"><input id="dp-pprom" type="number" inputmode="decimal" step="0.5"><button type="button" class="btn btn-s btn-sm" onclick="dpAplicarPromedio()">Aplicar</button></div></div>'
+    +'<div class="field full"><label>Observaciones</label><textarea id="dp-obs"></textarea></div>'
+    +'</div>'
+    +'<div id="dp-warn"></div>'
+    +'<div style="max-height:260px;overflow:auto;margin-top:8px"><table style="width:100%"><thead><tr><th>Caravana</th><th>Edad (d)</th><th>Peso (kg)</th></tr></thead><tbody>'+filas+'</tbody></table></div>'
+    +'<div style="font-size:11px;color:var(--txt3);margin-top:6px">* edad aproximada (solo mes y año de nacimiento). El peso es opcional pero es la base para medir la eficiencia del destete.</div>'
+    +'</div>'
+    +'<div class="modal-foot"><button class="btn btn-s" onclick="closeModal()">Cancelar</button><button class="btn btn-p" onclick="guardarDestete()">Confirmar destete</button></div>');
+  dpValidar();
+}
+function dpActualizarEdades(){
+  var f = gv('dp-fecha'); if(!f) return;
+  (window._destSel||[]).forEach(function(id){
+    var td = document.getElementById('dp-ed-'+id); if(!td) return;
+    var e = edadDiasAnimal(getAnimal(id), f);
+    td.textContent = e ? e.dias+(e.aprox?'*':'') : '—';
+  });
+}
+function dpAplicarPromedio(){
+  var v = parseFloat(gv('dp-pprom')); if(!(v>0)) return;
+  document.querySelectorAll('.dp-peso').forEach(function(i){ if(!i.value) i.value = v; });
+  dpValidar();
+}
+function dpValidar(){
+  var tipo = gv('dp-tipo') || 'convencional', f = gv('dp-fecha');
+  var minPeso = DEST_PESO_MIN[tipo]||0;
+  var chicosEdad = 0, chicosPeso = 0, sinPeso = 0;
+  (window._destSel||[]).forEach(function(id){
+    var e = edadDiasAnimal(getAnimal(id), f);
+    if(tipo!=='convencional' && e && e.dias<DEST_EDAD_MIN) chicosEdad++;
+    var inp = document.querySelector('.dp-peso[data-id="'+id+'"]');
+    var p = inp ? parseFloat(inp.value) : NaN;
+    if(!(p>0)) sinPeso++;
+    else if(minPeso && p<minPeso) chicosPeso++;
+  });
+  var msgs = [];
+  if(chicosEdad) msgs.push(chicosEdad+' ternero(s) con menos de '+DEST_EDAD_MIN+' días (mínimo INIA para destete '+tipo+').');
+  if(chicosPeso) msgs.push(chicosPeso+' ternero(s) por debajo de '+minPeso+' kg (mínimo INIA para destete '+tipo+').');
+  if(sinPeso) msgs.push(sinPeso+' sin peso cargado.');
+  var el = document.getElementById('dp-warn');
+  if(el) el.innerHTML = msgs.length ? '<div class="alert alert-warn" style="margin-top:8px">'+msgs.join('<br>')+'</div>' : '';
+}
+function guardarDestete(){
+  var fecha = gv('dp-fecha'), tipo = gv('dp-tipo') || 'convencional';
+  if(!fecha){toast('Ingrese la fecha de destete');return}
+  var sel = window._destSel || [];
+  var pesos = {};
+  document.querySelectorAll('.dp-peso').forEach(function(i){
+    var p = parseFloat(i.value); if(p>0) pesos[i.dataset.id] = p;
+  });
+  sel.forEach(function(id){
+    var a = getAnimal(id); if(!a) return;
+    var e = edadDiasAnimal(a, fecha);
+    if(!a.histCat) a.histCat = [];
+    a.histCat.push({de:a.categoria, a:'Novillo -1 Año', fecha:fecha, auto:false});
+    a.categoria = 'Novillo -1 Año';
+    if(!a.histDestete) a.histDestete = [];
+    a.histDestete.push({fecha:fecha, tipo:tipo, peso:pesos[id]||null, edadDias:e?e.dias:null, aprox:e?e.aprox:null});
+    if(pesos[id]){
+      a.peso = pesos[id]; a.pesoDestete = pesos[id];
+      if(!a.histPeso) a.histPeso = [];
+      a.histPeso.push({fecha:fecha, peso:pesos[id], motivo:'destete'});
+    }
+  });
+  state.destetes.push({id:uid(), fecha:fecha, tipo:tipo, cantidad:sel.length, animalesIds:sel, pesos:pesos, obs:document.getElementById('dp-obs').value.trim()});
+  save('animales'); save('destetes');
+  closeModal(); renderDestetes();
+  toast(sel.length+' terneros destetados ('+(TIPOS_DESTETE[tipo]||tipo)+')');
+}
+
+// ── CONDICIÓN CORPORAL ───────────────────────────────────────────────────────
+function renderCondicionCorporal(){
+  var hoy = fmtFecha(new Date());
+  var vacas = activosByCat(['Vaca de Cría','Vaquillona +2']);
+  var q = (_ccSearch||'').toLowerCase();
+  var cnt = {sin:0, conv:0, temp:0, prec:0};
+  vacas.forEach(function(a){
+    var c = ccActual(a);
+    var r = recomDestete(c?c.cc:null);
+    if(!c) cnt.sin++; else if(r.tipo==='convencional') cnt.conv++; else if(r.tipo==='temporario') cnt.temp++; else cnt.prec++;
+  });
+  var lista = vacas.filter(function(a){return !q || (a.caravana||'').toLowerCase().indexOf(q)>-1})
+    .sort(function(a,b){
+      // prioridad: primer/segundo entore y menor CC arriba
+      var ea = nEntoresVaca(a), eb = nEntoresVaca(b);
+      var pa = ea<=1?0:1, pb = eb<=1?0:1;
+      if(pa!==pb) return pa-pb;
+      return (a.caravana||'').localeCompare(b.caravana||'');
+    });
+  var opts = '<option value="">—</option>';
+  for(var v=1; v<=8; v+=0.5) opts += '<option value="'+v+'">'+String(v).replace('.',',')+'</option>';
+  var filaHtml = function(a){
+    var c = ccActual(a);
+    var r = recomDestete(c?c.cc:null);
+    var pend = _ccPend[a.id];
+    var rp = (pend!==undefined && pend!=='') ? recomDestete(pend) : null;
+    var sel = '<select id="cc-in-'+a.id+'" onchange="ccSet(\''+a.id+'\',this.value)">'+opts.replace('value="'+pend+'"','value="'+pend+'" selected')+'</select>';
+    var ent = lblEntoreVaca(a);
+    var prio = nEntoresVaca(a)<=1;
+    return {a:a, c:c, r:r, rp:rp, sel:sel, ent:ent, prio:prio};
+  };
+  var filas = lista.map(filaHtml);
+  var cuerpo;
+  if(!filas.length){
+    cuerpo = empty('◎','Sin vacas','No hay vacas de cría ni vaquillonas +2 que coincidan.');
+  } else if(isMobile()){
+    cuerpo = '<div class="card-list">'+filas.map(function(f){
+      return '<div class="card-row">'
+        +'<div class="cr-head"><span class="cr-mono">'+(f.a.caravana?formatCaravana(f.a.caravana):'Sin car.')+'</span>'
+        +'<span class="badge '+(f.prio?'br':'bgr')+'">'+f.ent+'</span></div>'
+        +'<div class="cr-meta">Última CC: '+(f.c?String(f.c.cc).replace('.',',')+' ('+f.c.fecha+')':'sin dato')+' · <span class="badge '+f.r.css+'">'+f.r.txt+'</span></div>'
+        +'<div class="cr-meta">Nueva CC: '+f.sel+' <span id="cc-rec-'+f.a.id+'">'+(f.rp?'<span class="badge '+f.rp.css+'">'+f.rp.txt+'</span>':'')+'</span></div>'
+        +'</div>';
+    }).join('')+'</div>';
+  } else {
+    cuerpo = '<div class="tbl-wrap"><table><thead><tr><th>Caravana</th><th>Categoría</th><th>Entore</th><th>Última CC</th><th>Destete recomendado</th><th>Nueva CC</th><th></th></tr></thead><tbody>'
+      +filas.map(function(f){
+        return '<tr><td class="mono" style="font-weight:700">'+(f.a.caravana?formatCaravana(f.a.caravana):'Sin car.')+'</td>'
+          +'<td>'+catBadge(f.a.categoria||'—')+'</td>'
+          +'<td><span class="badge '+(f.prio?'br':'bgr')+'">'+f.ent+'</span></td>'
+          +'<td>'+(f.c?String(f.c.cc).replace('.',',')+' <span style="color:var(--txt3);font-size:11px">'+f.c.fecha+'</span>':'—')+'</td>'
+          +'<td><span class="badge '+f.r.css+'">'+f.r.txt+'</span></td>'
+          +'<td>'+f.sel+'</td>'
+          +'<td id="cc-rec-'+f.a.id+'">'+(f.rp?'<span class="badge '+f.rp.css+'">'+f.rp.txt+'</span>':'')+'</td></tr>';
+      }).join('')+'</tbody></table></div>';
+  }
+  var nPend = Object.keys(_ccPend).filter(function(k){return _ccPend[k]!==''}).length;
+  var html = '<div class="panel"><div class="panel-hdr"><h3>Condición corporal (escala 1–8)</h3></div><div class="panel-body">'
+    +'<div class="alert alert-info">Regla INIA para vacas con cría al pie: <b>CC ≥ 4</b> destete convencional · <b>3,5–4</b> destete temporario (tablilla 11–14 días) · <b>&lt; 3,5</b> destete precoz. Las vacas de 1er y 2º entore van primero: son las que más responden.</div>'
+    +'<div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap">'
+    +'<div class="stat-card" style="flex:1;min-width:100px"><div class="lbl">Sin CC</div><div class="val">'+cnt.sin+'</div></div>'
+    +'<div class="stat-card" style="flex:1;min-width:100px"><div class="lbl">Convencional (≥4)</div><div class="val">'+cnt.conv+'</div></div>'
+    +'<div class="stat-card" style="flex:1;min-width:100px"><div class="lbl">Temporario (3,5–4)</div><div class="val">'+cnt.temp+'</div></div>'
+    +'<div class="stat-card" style="flex:1;min-width:100px"><div class="lbl">Precoz (&lt;3,5)</div><div class="val">'+cnt.prec+'</div></div>'
+    +'</div>'
+    +'<div class="fgrid">'
+    +'<div class="field"><label>Fecha de la medición</label><input id="cc-fecha" type="date" value="'+(window._ccFecha||hoy)+'" onchange="window._ccFecha=this.value"></div>'
+    +'<div class="field"><label>Momento</label><select id="cc-momento" onchange="window._ccMomento=this.value">'
+      +['Parto','Pre-entore','Diagnóstico de preñez','Pre-destete','Destete','Otro'].map(function(m){return '<option'+((window._ccMomento||'Pre-destete')===m?' selected':'')+'>'+m+'</option>'}).join('')+'</select></div>'
+    +'<div class="field"><label>Buscar caravana</label><input id="cc-search" value="'+_ccSearch+'" inputmode="numeric" oninput="_ccSearch=this.value;conFocoPreservado(renderCondicionCorporal)" placeholder="Caravana..."></div>'
+    +'</div>'
+    +'<div class="btns" style="margin:8px 0 12px"><button class="btn btn-p" onclick="guardarCC()">&#10003; Guardar CC cargadas ('+nPend+')</button></div>'
+    +'</div>'+cuerpo+'</div>';
+  document.getElementById('content').innerHTML = html;
+}
+function ccSet(id,v){
+  if(v==='') delete _ccPend[id]; else _ccPend[id] = v;
+  var el = document.getElementById('cc-rec-'+id);
+  if(el){ var r = v===''?null:recomDestete(v); el.innerHTML = r?'<span class="badge '+r.css+'">'+r.txt+'</span>':''; }
+}
+function guardarCC(){
+  var ids = Object.keys(_ccPend).filter(function(k){return _ccPend[k]!==''});
+  if(!ids.length){toast('No hay CC cargadas');return}
+  var fecha = gv('cc-fecha') || fmtFecha(new Date()), momento = gv('cc-momento') || 'Otro';
+  ids.forEach(function(id){
+    var a = getAnimal(id); if(!a) return;
+    if(!a.histCC) a.histCC = [];
+    a.histCC = a.histCC.filter(function(x){return !(x.fecha===fecha && x.momento===momento)});
+    a.histCC.push({fecha:fecha, cc:parseFloat(_ccPend[id]), momento:momento});
+  });
+  _ccPend = {};
+  save('animales'); renderCondicionCorporal();
+  toast('CC guardada en '+ids.length+' animales');
+}
+// Historial de CC y destete para la ficha del animal
+function histCCDesteteHtml(a){
+  var out = '';
+  var cc = (a.histCC||[]).slice().sort(function(x,y){return (y.fecha||'').localeCompare(x.fecha||'')});
+  if(cc.length){
+    out += '<hr class="divider"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--txt3);margin-bottom:6px">Condición corporal</div>'
+      +cc.map(function(x){
+        var r = recomDestete(x.cc);
+        return '<div style="font-size:12.5px;margin-bottom:4px"><span class="mono">'+x.fecha+'</span> · <b>'+String(x.cc).replace('.',',')+'</b> · '+(x.momento||'')+' <span class="badge '+r.css+'">'+r.txt+'</span></div>';
+      }).join('');
+  }
+  var ds = (a.histDestete||[]).slice().sort(function(x,y){return (y.fecha||'').localeCompare(x.fecha||'')});
+  if(ds.length){
+    out += '<hr class="divider"><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--txt3);margin-bottom:6px">Destete</div>'
+      +ds.map(function(x){
+        return '<div style="font-size:12.5px;margin-bottom:4px"><span class="mono">'+x.fecha+'</span> · '+(TIPOS_DESTETE[x.tipo]||'—')
+          +(x.peso?' · <b>'+x.peso+' kg</b>':'')+(x.edadDias!=null?' · '+x.edadDias+' d'+(x.aprox?' (aprox.)':''):'')
+          +(x.peso&&x.edadDias>0?' · '+(x.peso/x.edadDias).toFixed(2)+' kg/día de edad':'')+'</div>';
+      }).join('');
+  }
+  return out;
+}
+
+// ── EFICIENCIA DE CRÍA ───────────────────────────────────────────────────────
+function pct(n,d){return d>0?(n*100/d).toFixed(1).replace('.',',')+'%':'—'}
+function kpisEntore(e){
+  var exp = (e.vacasIds||[]).length;
+  var pars = state.pariciones.filter(function(p){return p.entoreId===e.id});
+  var nParto = pars.filter(function(p){return p.resultado==='parto'}).length;
+  var nMuerto = pars.filter(function(p){return p.resultado==='ternero_muerto'}).length;
+  var nNo = pars.filter(function(p){return p.resultado==='no_prenia'}).length;
+  var cargadas = nParto+nMuerto+nNo;
+  var ini = e.fechaInicio, fin = e.fechaFin || (ini?sumDias(ini,90):'');
+  var w1 = ini?sumDias(ini,275):'', w2 = fin?sumDias(fin,295):'';
+  var enVentana = function(f){return f && w1 && f>=w1 && f<=w2};
+  var camada = state.animales.filter(function(a){var n=fechaNacAnimal(a);return n && enVentana(n.f)});
+  var destet = camada.filter(function(a){return (a.histDestete||[]).length});
+  var pesos = [], edades = [];
+  destet.forEach(function(a){
+    var h = a.histDestete[a.histDestete.length-1];
+    if(h.peso>0) pesos.push(h.peso);
+    if(h.edadDias>0) edades.push(h.edadDias);
+  });
+  var suma = function(arr){return arr.reduce(function(s,x){return s+x},0)};
+  var pProm = pesos.length?suma(pesos)/pesos.length:null;
+  var eProm = edades.length?suma(edades)/edades.length:null;
+  var muertosSinDestete = camada.filter(function(a){return a.estado==='muerto' && !(a.histDestete||[]).length}).length;
+  // Distribución de pariciones (crías con fecha exacta dentro de la ventana)
+  var fechas = state.crias.map(function(c){return c.fechaNac}).filter(enVentana).sort();
+  var dist = null;
+  if(fechas.length>=5){
+    var f0 = fechas[0];
+    var en = function(d){return fechas.filter(function(f){return diasEntre(f0,f)<=d}).length};
+    dist = {n:fechas.length, d21:en(21), d42:en(42), d63:en(63)};
+  }
+  return {exp:exp, nParto:nParto, nMuerto:nMuerto, nNo:nNo, cargadas:cargadas, pend:exp-cargadas,
+    prenadas:nParto+nMuerto, destetados:destet.length, pesados:pesos.length, pProm:pProm, eProm:eProm,
+    kgPorVaca:(pesos.length&&exp)?suma(pesos)/exp:null, muertosSinDestete:muertosSinDestete, dist:dist, w1:w1, w2:w2};
+}
+function renderEficiencia(){
+  var entores = state.entores.filter(function(e){return (e.vacasIds||[]).length}).sort(function(a,b){return (b.fechaInicio||'').localeCompare(a.fechaInicio||'')});
+  if(!entores.length){
+    document.getElementById('content').innerHTML = '<div class="panel"><div class="panel-hdr"><h3>Eficiencia de cría</h3></div><div class="panel-body">'
+      +empty('◉','Sin entores','Registre un entore con hembras y cargue sus resultados para ver los indicadores.')+'</div></div>';
+    return;
+  }
+  var card = function(lbl,val,sub){
+    return '<div class="stat-card" style="flex:1;min-width:130px"><div class="lbl">'+lbl+'</div><div class="val" style="font-size:22px">'+val+'</div>'
+      +(sub?'<div style="font-size:11px;color:var(--txt3);margin-top:2px">'+sub+'</div>':'')+'</div>';
+  };
+  var html = '<div class="alert alert-info" style="margin-bottom:10px">Indicadores calculados sobre las hembras <b>expuestas</b> al entore. Los terneros se asignan a cada entore por su fecha de nacimiento (ventana de 275 días desde el inicio hasta 295 días desde el fin). Referencia: nacidos en 21/42/63 días ≈ 63/89/97%; meta de kg destetados por vaca expuesta ≥ 50% del peso de la vaca.</div>';
+  html += entores.map(function(e){
+    var k = kpisEntore(e);
+    var macho = getAnimal(e.machoId);
+    var tit = (e.fechaInicio||'—')+(e.fechaFin?' → '+e.fechaFin:'')+' · '+(macho&&macho.caravana?'Toro '+formatCaravana(macho.caravana):'Sin toro');
+    var pendTxt = k.pend>0 ? '<div class="alert alert-warn" style="margin:8px 12px">Faltan cargar resultados de '+k.pend+' hembra(s): preñez y parición son parciales.</div>' : '';
+    return '<div class="panel" style="margin-bottom:12px"><div class="panel-hdr"><h3 style="font-size:14px">'+tit+' <span class="badge bt">'+k.exp+' expuestas</span></h3></div>'+pendTxt
+      +'<div class="panel-body" style="display:flex;gap:10px;flex-wrap:wrap">'
+      +card('% Preñez',pct(k.prenadas,k.cargadas),k.prenadas+' de '+k.cargadas+' con resultado')
+      +card('% Parición (nacidos vivos)',pct(k.nParto,k.cargadas),k.nParto+' de '+k.cargadas+' con resultado')
+      +card('% Destete',pct(k.destetados,k.exp),k.destetados+' destetados / '+k.exp+' expuestas')
+      +card('Mortalidad al parto',pct(k.nMuerto,k.prenadas),k.nMuerto+' de '+k.prenadas+' paridas')
+      +card('Mortalidad nac.→destete',pct(k.muertosSinDestete,k.nParto),k.muertosSinDestete+' de '+k.nParto+' nacidos vivos')
+      +card('Peso al destete',k.pProm!==null?k.pProm.toFixed(1).replace('.',',')+' kg':'—',k.pesados+' pesados')
+      +card('Edad al destete',k.eProm!==null?Math.round(k.eProm)+' d':'—',k.pProm!==null&&k.eProm?(k.pProm/k.eProm).toFixed(2).replace('.',',')+' kg/día de edad':'')
+      +card('Kg destetados / vaca expuesta',k.kgPorVaca!==null?k.kgPorVaca.toFixed(1).replace('.',',')+' kg':'—','solo terneros pesados')
+      +(k.dist?card('Parición 21 / 42 / 63 d',pct(k.dist.d21,k.dist.n)+' · '+pct(k.dist.d42,k.dist.n)+' · '+pct(k.dist.d63,k.dist.n),k.dist.n+' crías registradas'):'')
+      +'</div></div>';
+  }).join('');
+  document.getElementById('content').innerHTML = html;
+}
+
 function showDesteteLoteModal(){
   var overlay=document.createElement('div');overlay.id='dest-lote-ov';
   overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:1100;display:flex;align-items:center;justify-content:center';
@@ -4170,22 +4558,6 @@ function promocionNoviembre(){
     save('animales');renderDestetes();toast(n+' animales promovidos a Novillo Sobre Año');
   },'Promover');
 }
-function confirmarDestete(){
-  var sel=[].slice.call(document.querySelectorAll('#dest-chips .chip.on')).map(function(c){return c.dataset.id});
-  if(!sel.length){toast('Seleccione al menos un ternero');return}
-  confirm2('¿Destetar '+sel.length+' ternero(s)? Pasarán a categoría "Novillo -1 Año".',function(){
-    var fecha=fmtFecha(new Date());
-    sel.forEach(function(id){
-      var a=getAnimal(id);if(!a)return;
-      if(!a.histCat)a.histCat=[];
-      a.histCat.push({de:a.categoria,a:'Novillo -1 Año',fecha:fecha,auto:false});
-      a.categoria='Novillo -1 Año';
-    });
-    state.destetes.push({id:uid(),fecha:fecha,cantidad:sel.length,animalesIds:sel,obs:''});
-    save('animales');save('destetes');renderDestetes();toast(sel.length+' terneros destete → Novillo -1 Año');
-  },'Confirmar destete');
-}
-
 // ── VACUNACIONES ──────────────────────────────────────────────────────────────
 // ── VACUNACIONES ──────────────────────────────────────────────────────────────
 // State for current lote being edited
@@ -6912,7 +7284,7 @@ function aplicarBastonManejo(animalIds){
 var RENDERERS={
   dashboard:renderDashboard,existencias:renderExistencias,empresa:renderEmpresa,
   campos:renderCampos,mejoras:renderMejoras,animales:renderAnimales,
-  entores:renderEntores,pariciones:renderPariciones,crias:renderCrias,destetes:renderDestetes,
+  entores:renderEntores,pariciones:renderPariciones,crias:renderCrias,destetes:renderDestetes,cc:renderCondicionCorporal,eficiencia:renderEficiencia,
   vacunas:renderVacunas,compras:renderCompras,ventas:renderVentas,
   muertes:renderMuertes,caravanas:renderCaravanas,
   asignarcampo:renderAsignarCampo,asignarpotrero:renderAsignarPotrero,manejo:renderManejo,
